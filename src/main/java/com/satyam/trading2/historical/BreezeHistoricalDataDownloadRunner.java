@@ -4,6 +4,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.opencsv.CSVReader;
 import org.apache.avro.Schema;
+import org.apache.http.HttpEntity;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpEntityEnclosingRequestBase;
+import org.apache.http.entity.ContentType;
+import org.apache.http.entity.StringEntity;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.client.HttpClients;
+import org.apache.http.util.EntityUtils;
 import org.apache.avro.generic.GenericData;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.hadoop.conf.Configuration;
@@ -159,12 +167,19 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
         body.put("SessionToken", apiSession.trim());
         body.put("AppKey", apiKey.trim());
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, String>> entity = new HttpEntity<>(body, headers);
-        ResponseEntity<String> response = restTemplate.exchange(
-                CUSTOMER_DETAILS_URL, HttpMethod.GET, entity, String.class);
-        JsonNode json = mapper.readTree(response.getBody());
+        String payload = mapper.writeValueAsString(body);
+        HttpGetWithEntity request = new HttpGetWithEntity();
+        request.setURI(URI.create(CUSTOMER_DETAILS_URL));
+        request.setHeader("Accept", "application/json");
+        request.setHeader("Content-Type", "application/json");
+        request.setEntity(new StringEntity(payload, ContentType.APPLICATION_JSON));
+        String responseBody;
+        try (CloseableHttpClient client = HttpClients.createDefault();
+             CloseableHttpResponse response = client.execute(request)) {
+            HttpEntity responseEntity = response.getEntity();
+            responseBody = responseEntity == null ? "" : EntityUtils.toString(responseEntity, StandardCharsets.UTF_8);
+        }
+        JsonNode json = mapper.readTree(responseBody);
         JsonNode token = json.path("Success").path("session_token");
         if (token.isMissingNode() || token.isNull() || isBlank(token.asText())) {
             throw new IllegalStateException("Breeze CustomerDetails did not return a session_token: "
@@ -287,6 +302,9 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
                               String sessionToken) throws Exception {
         Exception last = null;
         for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+            if (requestsUsedToday >= dailyRequestLimit) {
+                throw new DailyLimitReachedException("Daily Breeze API request budget reached.");
+            }
             waitForRateLimit();
             consumeDailyRequest();
             try {
@@ -314,6 +332,9 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
                 }
                 return response.getBody();
             } catch (RestClientException | IOException e) {
+                if (e instanceof DailyLimitReachedException) {
+                    throw e;
+                }
                 last = e;
                 if (attempt < MAX_RETRIES) {
                     Thread.sleep(attempt * 1500L);
@@ -448,6 +469,19 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
     private String toUtc(LocalDateTime istTime) {
         Instant instant = istTime.atZone(IST).toInstant();
         return API_TIME.format(instant);
+    }
+
+    private static final class HttpGetWithEntity extends HttpEntityEnclosingRequestBase {
+        @Override
+        public String getMethod() {
+            return "GET";
+        }
+    }
+
+    private static final class DailyLimitReachedException extends IOException {
+        private DailyLimitReachedException(String message) {
+            super(message);
+        }
     }
 
     private static double numeric(JsonNode node) {
