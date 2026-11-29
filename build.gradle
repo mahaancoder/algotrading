@@ -57,6 +57,7 @@ dependencies {
     implementation 'org.apache.parquet:parquet-avro:1.14.4'
     implementation 'org.apache.hadoop:hadoop-common:3.3.6'
     implementation 'org.apache.avro:avro:1.11.4'
+    implementation 'org.apache.httpcomponents:httpclient:4.5.13'
 
     // Test
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
