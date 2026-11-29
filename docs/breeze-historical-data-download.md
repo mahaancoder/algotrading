@@ -7,11 +7,11 @@ This downloader is an opt-in utility. It does not place orders and does not chan
 - Symbols: the 364 unique symbols with `trade_type=buy` in the supplied Nov 25–27, 2026 tradebook.
 - Dates: 2026-11-25, 2026-11-26 and 2026-11-27.
 - Exchange/product: NSE cash equities.
-- Window: 09:15:00 inclusive to 11:00:00 exclusive, Asia/Kolkata.
+- Window: 09:15:00 inclusive to 15:00:00 exclusive, Asia/Kolkata.
 - Frequency: Breeze Historical Data V2, `1second`.
 - Output: one Snappy-compressed Parquet file per symbol per date.
 
-Expected maximum output is 6,879,600 second bars (364 × 3 × 6,300). Missing/no-trade seconds are not synthesized; the downloader stores the candles returned by Breeze.
+Expected maximum output is 22,604,400 second bars (364 × 3 × 20,700). Missing/no-trade seconds are not synthesized; the downloader stores the candles returned by Breeze.
 
 ## Credentials
 
@@ -65,7 +65,7 @@ If a stock is not present in the current ICICI security master, it is listed in 
 ## Notes
 
 - The implementation uses the official Breeze Historical Data V2 endpoint and its 1,000-candle request ceiling.
-- Endpoint boundary overlap is intentionally deduplicated by timestamp, and the final Parquet filter enforces the exact [09:15, 11:00) IST window.
+- Endpoint boundary overlap is intentionally deduplicated by timestamp, and the final Parquet filter enforces the exact [09:15, 15:00) IST window.
 - The downloader is sequential to stay below the documented API rate limit.
 - This implementation has not been authenticated against the user's live Breeze account. First run validates credentials, stock-code resolution, response shape and Parquet output. A live API validation is still required before relying on the resulting dataset.
 
