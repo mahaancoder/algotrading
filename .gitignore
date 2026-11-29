@@ -40,3 +40,5 @@ bin/
 
 ### Mac OS ###
 .DS_Store
+# Downloaded historical market data is local runtime output
+/data/
