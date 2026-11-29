@@ -178,7 +178,11 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
             responseBody = responseEntity == null ? "" : EntityUtils.toString(responseEntity, StandardCharsets.UTF_8);
         }
         JsonNode json = mapper.readTree(responseBody);
-        JsonNode token = json.path("Success").path("session_token");
+        JsonNode success = json.path("Success");
+        if (success.isTextual()) {
+            success = mapper.readTree(success.asText());
+        }
+        JsonNode token = success.path("session_token");
         if (token.isMissingNode() || token.isNull() || isBlank(token.asText())) {
             throw new IllegalStateException("Breeze CustomerDetails did not return a session_token: "
                     + safeError(json));
