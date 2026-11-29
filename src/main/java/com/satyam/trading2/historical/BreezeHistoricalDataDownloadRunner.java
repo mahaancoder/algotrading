@@ -17,6 +17,8 @@ import org.apache.avro.generic.GenericRecord;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.parquet.avro.AvroParquetWriter;
 import org.apache.parquet.hadoop.ParquetWriter;
+import org.apache.parquet.hadoop.ParquetFileReader;
+import org.apache.parquet.hadoop.metadata.ParquetMetadata;
 import org.apache.parquet.hadoop.metadata.CompressionCodecName;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
@@ -50,11 +52,11 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
             "https://traderweb.icicidirect.com/Content/File/txtFile/ScripFile/StockScriptNew.csv";
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter API_TIME =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'");
     private static final DateTimeFormatter SOURCE_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final LocalTime START_TIME = LocalTime.of(9, 15);
-    private static final LocalTime END_TIME = LocalTime.of(10, 0);
+    private static final LocalTime END_TIME = LocalTime.of(15, 0);
     private static final int MAX_CANDLES_PER_REQUEST = 1000;
     private static final int MAX_RETRIES = 3;
 
@@ -116,7 +118,7 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
 
         String sessionToken = resolveSessionToken();
         System.out.println("Breeze historical download starting: symbols=" + symbols.size()
-                + ", dates=2026-11-25..2026-11-27, window=09:15-10:00 IST, interval=1second");
+                + ", dates=2026-11-25..2026-11-27, window=09:15-15:00 IST, interval=1second");
         System.out.println("Output: " + root.resolve("parquet"));
         System.out.println("Daily Breeze API request budget: " + dailyRequestLimit
                 + " (current usage: " + requestsUsedToday + ")");
@@ -141,7 +143,7 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
 
             for (LocalDate date : downloadDates()) {
                 Path output = parquetPath(symbol, date);
-                if (Files.exists(output) && Files.size(output) > 0) {
+                if (isNonEmptyParquet(output)) {
                     skipped++;
                     continue;
                 }
@@ -303,8 +305,9 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
                 String response = fetchChunk(breezeCode, start, end, sessionToken);
                 JsonNode json = mapper.readTree(response);
                 JsonNode success = json.path("Success");
-                if (!success.isArray()) {
-                    throw new IOException("Unexpected Breeze historical response for " + symbol + ": " + safeError(json));
+                if (!success.isArray() || success.isEmpty()) {
+                    throw new IOException("Breeze returned zero candles for " + symbol + " " + date + " chunk " + chunk
+                            + ". Check timestamp format, stock code and API response. " + safeError(json));
                 }
                 Files.createDirectories(chunkFile.getParent());
                 Files.write(chunkFile, response.getBytes(StandardCharsets.UTF_8),
@@ -351,8 +354,13 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
                 if (json.path("Status").asInt(200) != 200 || !json.path("Error").isNull()) {
                     throw new IOException("Breeze historical API error: " + safeError(json));
                 }
-                if (!json.path("Success").isArray()) {
+                JsonNode success = json.path("Success");
+                if (!success.isArray()) {
                     throw new IOException("Breeze historical API returned no Success array: " + safeError(json));
+                }
+                if (success.isEmpty()) {
+                    throw new IOException("Breeze returned an empty candle array (Status=200), stock code " + stockCode
+                            + ", requested " + from + " to " + to + ". " + safeError(json));
                 }
                 return response.getBody();
             } catch (RestClientException | IOException e) {
@@ -398,6 +406,11 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
             }
         }
 
+        if (candles.isEmpty()) {
+            throw new IOException("Refusing to create an empty Parquet file for " + symbol + " " + date
+                    + ". No candles fell inside [09:15, 11:00) IST; inspect cached JSON and timestamps.");
+        }
+
         Path parent = destination.getParent();
         Files.createDirectories(parent);
         Path temporary = destination.resolveSibling(destination.getFileName().toString() + ".tmp");
@@ -439,9 +452,10 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
         }
         try {
             JsonNode json = mapper.readTree(path.toFile());
-            return json.path("Success").isArray()
-                    && (json.path("Status").asInt(200) == 200)
-                    && json.path("Error").isNull();
+            JsonNode success = json.path("Success");
+            return success.isArray() && !success.isEmpty()
+                    && json.path("Status").asInt(200) == 200
+                    && (json.path("Error").isNull() || json.path("Error").isMissingNode());
         } catch (Exception e) {
             return false;
         }
@@ -490,9 +504,22 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
         return root.resolve("parquet").resolve(date.toString()).resolve(symbol + ".parquet");
     }
 
+    // Breeze V2 examples use India-market wall-clock fields with a literal Z suffix.
+    // Do not convert 09:15 IST to 03:45Z: that shifts the request before market open.
     private String toUtc(LocalDateTime istTime) {
-        Instant instant = istTime.atZone(IST).toInstant();
-        return API_TIME.format(instant);
+        return istTime.format(API_TIME);
+    }
+
+    private boolean isNonEmptyParquet(Path path) {
+        if (!Files.exists(path) || Files.size(path) == 0) return false;
+        try {
+            ParquetMetadata metadata = ParquetFileReader.readFooter(
+                    new Configuration(), new org.apache.hadoop.fs.Path(path.toUri()));
+            return metadata.getBlocks().stream().mapToLong(block -> block.getRowCount()).sum() > 0;
+        } catch (Exception e) {
+            System.err.println("Existing Parquet is empty/corrupt and will be rebuilt: " + path);
+            return false;
+        }
     }
 
     private static final class HttpGetWithEntity extends HttpEntityEnclosingRequestBase {
