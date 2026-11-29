@@ -322,7 +322,7 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
                 headers.set("apikey", apiKey.trim());
                 headers.set("X-SessionToken", sessionToken);
                 ResponseEntity<String> response = restTemplate.exchange(
-                        uri, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+                        uri, HttpMethod.GET, new org.springframework.http.HttpEntity<>(headers), String.class);
                 JsonNode json = mapper.readTree(response.getBody());
                 if (json.path("Status").asInt(200) != 200 || !json.path("Error").isNull()) {
                     throw new IOException("Breeze historical API error: " + safeError(json));
