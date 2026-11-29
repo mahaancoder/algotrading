@@ -15,7 +15,6 @@ import org.apache.http.util.EntityUtils;
 import org.apache.avro.generic.GenericData;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.hadoop.conf.Configuration;
-import org.apache.hadoop.fs.Path;
 import org.apache.parquet.avro.AvroParquetWriter;
 import org.apache.parquet.hadoop.ParquetWriter;
 import org.apache.parquet.hadoop.metadata.CompressionCodecName;
@@ -32,7 +31,6 @@ import org.springframework.web.util.UriComponentsBuilder;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.MessageDigest;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -380,7 +378,7 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
         Files.deleteIfExists(temporary);
 
         try (ParquetWriter<GenericRecord> writer = AvroParquetWriter.<GenericRecord>builder(
-                new Path(temporary.toUri()))
+                new org.apache.hadoop.fs.Path(temporary.toUri()))
                 .withSchema(PARQUET_SCHEMA)
                 .withConf(new Configuration())
                 .withCompressionCodec(CompressionCodecName.SNAPPY)
