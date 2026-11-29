@@ -56,7 +56,7 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
     private static final DateTimeFormatter SOURCE_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final LocalTime START_TIME = LocalTime.of(9, 15);
-    private static final LocalTime END_TIME = LocalTime.of(11, 0);
+    private static final LocalTime END_TIME = LocalTime.of(15, 0);
     private static final int MAX_CANDLES_PER_REQUEST = 1000;
     private static final int MAX_RETRIES = 3;
 
@@ -118,7 +118,7 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
 
         String sessionToken = resolveSessionToken();
         System.out.println("Breeze historical download starting: symbols=" + symbols.size()
-                + ", dates=2026-11-25..2026-11-27, window=09:15-11:00 IST, interval=1second");
+                + ", dates=2026-11-25..2026-11-27, window=09:15-15:00 IST, interval=1second");
         System.out.println("Output: " + root.resolve("parquet"));
         System.out.println("Daily Breeze API request budget: " + dailyRequestLimit
                 + " (current usage: " + requestsUsedToday + ")");
