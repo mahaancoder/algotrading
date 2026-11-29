@@ -124,9 +124,14 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
         int completed = 0;
         int skipped = 0;
         int unresolved = 0;
+        boolean quotaReached = false;
         List<String> unresolvedSymbols = new ArrayList<>();
+        List<String> failedStockDays = new ArrayList<>();
 
         for (String symbol : symbols) {
+            if (quotaReached) {
+                break;
+            }
             String breezeCode = stockCodeByExchangeSymbol.get(symbol);
             if (isBlank(breezeCode)) {
                 unresolved++;
@@ -140,19 +145,36 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
                     skipped++;
                     continue;
                 }
-                if (downloadOneSymbolDate(symbol, breezeCode, date, sessionToken)) {
-                    completed++;
-                } else {
-                    System.err.println("Incomplete download retained for resume: " + symbol + " " + date);
+                try {
+                    if (downloadOneSymbolDate(symbol, breezeCode, date, sessionToken)) {
+                        completed++;
+                    } else {
+                        System.err.println("Incomplete download retained for resume: " + symbol + " " + date);
+                        if (requestsUsedToday >= dailyRequestLimit) {
+                            quotaReached = true;
+                            break;
+                        }
+                    }
+                } catch (DailyLimitReachedException e) {
+                    quotaReached = true;
+                    break;
+                } catch (Exception e) {
+                    String failure = symbol + "," + date + "," + e.getClass().getSimpleName() + "," + e.getMessage();
+                    failedStockDays.add(failure);
+                    System.err.println("Failed " + symbol + " " + date + "; will retry on next run: " + e.getMessage());
                 }
             }
         }
 
         Files.write(root.resolve("unresolved-symbols.txt"), unresolvedSymbols,
                 StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+        Files.write(root.resolve("failed-stock-days.csv"), failedStockDays,
+                StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
         System.out.println("Breeze historical download pass finished. Completed stock-days=" + completed
                 + ", already complete=" + skipped + ", unresolved symbols=" + unresolved
-                + ", API calls used today=" + requestsUsedToday + "/" + dailyRequestLimit);
+                + ", failed stock-days=" + failedStockDays.size()
+                + ", API calls used today=" + requestsUsedToday + "/" + dailyRequestLimit
+                + (quotaReached ? " (daily quota cap reached; rerun next quota day)" : ""));
         if (unresolved > 0) {
             System.err.println("Some tradebook symbols were not found in the ICICI security master. "
                     + "See " + root.resolve("unresolved-symbols.txt"));
