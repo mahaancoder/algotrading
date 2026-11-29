@@ -42,3 +42,6 @@ bin/
 .DS_Store
 # Downloaded historical market data is local runtime output
 /data/
+
+# Downloaded historical market data is local runtime output
+/data/
