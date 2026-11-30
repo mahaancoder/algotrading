@@ -59,6 +59,7 @@ public class MomentumTradingStateService {
         if (state.manualBlacklist == null) state.manualBlacklist = new LinkedHashSet<>();
         if (state.acceptedBuySymbols == null) state.acceptedBuySymbols = new LinkedHashSet<>();
         if (state.whitelist == null) state.whitelist = new LinkedHashSet<>();
+        if (state.acceptedWhitelistSymbols == null) state.acceptedWhitelistSymbols = new LinkedHashSet<>();
         if (state.reserved == null) state.reserved = new LinkedHashSet<>();
         if (state.selectedToday == null) state.selectedToday = new LinkedHashSet<>();
         if (state.seenCandidates == null) state.seenCandidates = new LinkedHashSet<>();
@@ -101,6 +102,7 @@ public class MomentumTradingStateService {
                     && po.getFilledQty() == po.getRequestQty()) {
                 state.blacklist.add(symbol);
                 state.acceptedBuySymbols.remove(symbol);
+                state.acceptedWhitelistSymbols.remove(symbol);
                 state.selectedToday.add(symbol);
                 state.reserved.remove(symbol);
                 state.whitelist.remove(symbol);
@@ -110,6 +112,7 @@ public class MomentumTradingStateService {
                 // the BUY even if the process stopped before persisting its state.
                 state.blacklist.add(symbol);
                 state.acceptedBuySymbols.add(symbol);
+                if (state.whitelist.remove(symbol)) state.acceptedWhitelistSymbols.add(symbol);
                 state.reserved.add(symbol);
                 state.selectedToday.add(symbol);
                 state.whitelist.remove(symbol);
@@ -141,7 +144,7 @@ public class MomentumTradingStateService {
             state.acceptedBuySymbols.add(s);
             state.reserved.add(s);
             state.selectedToday.add(s);
-            state.whitelist.remove(s);
+            if (state.whitelist.remove(s)) state.acceptedWhitelistSymbols.add(s);
             persist();
         }
     }
@@ -169,6 +172,7 @@ public class MomentumTradingStateService {
                 state.reserved.remove(s);
                 state.selectedToday.add(s);
                 state.whitelist.remove(s);
+                state.acceptedWhitelistSymbols.remove(s);
             } else state.reserved.add(s);
             persist();
         }
@@ -192,7 +196,7 @@ public class MomentumTradingStateService {
                         // A broker-confirmed zero-fill rejection/cancellation is not
                         // a purchase: restore whitelist eligibility if it was removed
                         // when the BUY request was first accepted.
-                        state.whitelist.add(s);
+                        if (state.acceptedWhitelistSymbols.remove(s)) state.whitelist.add(s);
                     }
                     state.reserved.remove(s);
                     state.selectedToday.remove(s);
@@ -202,7 +206,10 @@ public class MomentumTradingStateService {
                     state.selectedToday.add(s);
                 }
             }
-            else { state.blacklist.add(s); state.reserved.add(s); state.selectedToday.add(s); }
+            else {
+                state.acceptedWhitelistSymbols.remove(s);
+                state.blacklist.add(s); state.reserved.add(s); state.selectedToday.add(s);
+            }
             persist();
         }
     }
@@ -343,6 +350,7 @@ public class MomentumTradingStateService {
         public Set<String> manualBlacklist = new LinkedHashSet<>();
         public Set<String> acceptedBuySymbols = new LinkedHashSet<>();
         public Set<String> whitelist = new LinkedHashSet<>();
+        public Set<String> acceptedWhitelistSymbols = new LinkedHashSet<>();
         public Set<String> reserved = new LinkedHashSet<>();
         public Set<String> selectedToday = new LinkedHashSet<>();
         public Set<String> seenCandidates = new LinkedHashSet<>();
