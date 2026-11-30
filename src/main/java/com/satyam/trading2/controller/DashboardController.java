@@ -25,6 +25,9 @@ public class DashboardController {
     @Autowired
     private MomentumTradingCoordinator momentumTradingCoordinator;
 
+    @Autowired
+    private com.satyam.trading2.historical.BreezeHistoricalDataDownloadRunner historicalDataDownloadRunner;
+
 
 
     @Autowired
@@ -362,6 +365,18 @@ public class DashboardController {
         return ResponseEntity.ok(stats);
     }
 
+
+    @PostMapping("/api/historical-data/download")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> startHistoricalDataDownload() {
+        return ResponseEntity.accepted().body(historicalDataDownloadRunner.startDownload());
+    }
+
+    @GetMapping("/api/historical-data/download/status")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> historicalDataDownloadStatus() {
+        return ResponseEntity.ok(historicalDataDownloadRunner.getDownloadStatus());
+    }
 
     @GetMapping("/api/momentum/state")
     @ResponseBody
