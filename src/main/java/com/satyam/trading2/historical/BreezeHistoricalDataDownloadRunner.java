@@ -21,11 +21,10 @@ import org.apache.parquet.hadoop.ParquetFileReader;
 import org.apache.parquet.hadoop.metadata.ParquetMetadata;
 import org.apache.parquet.hadoop.metadata.CompressionCodecName;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.*;
-import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -42,9 +41,8 @@ import java.util.concurrent.TimeUnit;
  * Opt-in, standalone historical-data downloader. It is deliberately disabled by default
  * and does not interact with the order execution or strategy lifecycle.
  */
-@Component
-@ConditionalOnProperty(name = "breeze.history.download.enabled", havingValue = "true")
-public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
+@Service
+public class BreezeHistoricalDataDownloadRunner {
 
     private static final String API_BASE = "https://breezeapi.icicidirect.com/api/v2/historicalcharts";
     private static final String CUSTOMER_DETAILS_URL = "https://api.icicidirect.com/breezeapi/api/v1/customerdetails";
@@ -98,8 +96,58 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
     private int requestsUsedToday;
     private long lastRequestNanos;
 
-    @Override
-    public void run(ApplicationArguments args) throws Exception {
+    @Autowired
+    @Qualifier("historicalDownloadExecutor")
+    private java.util.concurrent.Executor downloadExecutor;
+
+    private volatile String downloadStatus = "IDLE";
+    private volatile String downloadMessage = "Historical data collection has not been started.";
+    private volatile long downloadStartedAt;
+    private volatile long downloadFinishedAt;
+
+    /** Starts collection only after an explicit dashboard action. */
+    public synchronized Map<String, Object> startDownload() {
+        if ("RUNNING".equals(downloadStatus)) return downloadSnapshot();
+        downloadStatus = "RUNNING";
+        downloadMessage = "Historical data collection is running.";
+        downloadStartedAt = System.currentTimeMillis();
+        downloadFinishedAt = 0L;
+        try {
+            downloadExecutor.execute(() -> {
+                try {
+                    downloadInternal();
+                    downloadStatus = "COMPLETED";
+                    downloadMessage = "Historical data collection completed. Existing complete files were skipped; incomplete chunks can be resumed by starting another run.";
+                } catch (Exception e) {
+                    downloadStatus = "FAILED";
+                    downloadMessage = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                    System.err.println("[BreezeHistory] Download failed: " + downloadMessage);
+                    e.printStackTrace(System.err);
+                } finally {
+                    downloadFinishedAt = System.currentTimeMillis();
+                }
+            });
+        } catch (RuntimeException rejected) {
+            downloadStatus = "FAILED";
+            downloadMessage = "Could not start historical data worker: " + rejected.getMessage();
+            downloadFinishedAt = System.currentTimeMillis();
+        }
+        return downloadSnapshot();
+    }
+
+    public Map<String, Object> getDownloadStatus() { return downloadSnapshot(); }
+
+    private Map<String, Object> downloadSnapshot() {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("status", downloadStatus);
+        result.put("message", downloadMessage);
+        result.put("startedAt", downloadStartedAt);
+        result.put("finishedAt", downloadFinishedAt);
+        result.put("running", "RUNNING".equals(downloadStatus));
+        return result;
+    }
+
+    private void downloadInternal() throws Exception {
         if (isBlank(apiKey) || isBlank(apiSession)) {
             throw new IllegalStateException("Breeze download enabled but BREEZE_API_KEY or BREEZE_API_SESSION is missing. "
                     + "Set the values as environment variables; do not commit credentials.");
@@ -181,7 +229,7 @@ public class BreezeHistoricalDataDownloadRunner implements ApplicationRunner {
             System.err.println("Some tradebook symbols were not found in the ICICI security master. "
                     + "See " + root.resolve("unresolved-symbols.txt"));
         }
-        System.out.println("A later run resumes from successful chunk files and skips completed Parquet files.");
+        System.out.println("A later manual run resumes from successful chunk files and skips completed Parquet files.");
     }
 
     private String resolveSessionToken() throws Exception {
