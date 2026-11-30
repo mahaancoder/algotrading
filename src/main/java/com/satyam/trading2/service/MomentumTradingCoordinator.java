@@ -301,6 +301,17 @@ public class MomentumTradingCoordinator {
 
     private List<Candidate> currentCandidates() {
         Map<String, Candidate> map = new LinkedHashMap<>();
+        // Manual whitelist entries have first priority and remain eligible even
+        // when both market-category toggles are OFF.
+        if (state.isWhitelistEnabled()) {
+            for (String symbol : state.getWhitelist()) {
+                if (!state.isBlacklisted(symbol) && !state.isReserved(symbol)
+                        && !state.isSelectedToday(symbol)) {
+                    map.put(symbol, new Candidate(symbol, EntryType.TOP_GAINER,
+                            "Priority whitelist entry"));
+                }
+            }
+        }
         if (state.isGainersEnabled()) {
             for (StockChange stock : selection.getCurrentGainers()) {
                 map.put(stock.getSymbol(), new Candidate(stock.getSymbol(),
@@ -311,15 +322,6 @@ public class MomentumTradingCoordinator {
             for (StockChange stock : selection.getCurrentLosers()) {
                 map.putIfAbsent(stock.getSymbol(), new Candidate(stock.getSymbol(),
                         EntryType.TOP_LOSER, "Scheduled top loser entry"));
-            }
-        }
-        if (state.isGainersEnabled()) {
-            for (String symbol : state.getWhitelist()) {
-                if (!state.isBlacklisted(symbol) && !state.isReserved(symbol)
-                        && !state.isSelectedToday(symbol)) {
-                    map.putIfAbsent(symbol, new Candidate(symbol,
-                            EntryType.TOP_GAINER, "Manual whitelist entry"));
-                }
             }
         }
         return new ArrayList<>(map.values());
@@ -349,6 +351,15 @@ public class MomentumTradingCoordinator {
         broadcastSnapshot();
     }
 
+    public void removeBlacklist(String symbol) {
+        if (hasOpenPosition(symbol)) {
+            throw new IllegalStateException("Cannot remove " + symbol + " from blacklist while an open position exists");
+        }
+        state.removeBlacklist(symbol);
+        selection.updateSelection();
+        broadcastSnapshot();
+    }
+
     public void setMomentumTopCount(int value) {
         state.setMomentumTopCount(value);
         selection.updateSelection();
@@ -373,6 +384,12 @@ public class MomentumTradingCoordinator {
         broadcastSnapshot();
     }
 
+    public void setWhitelistEnabled(boolean enabled) {
+        state.setWhitelistEnabled(enabled);
+        selection.updateSelection();
+        broadcastSnapshot();
+    }
+
     @Scheduled(fixedDelay = 30000)
     public void broadcastSelectionSnapshot() {
         broadcastSnapshot();
@@ -384,9 +401,10 @@ public class MomentumTradingCoordinator {
         snapshot.put("tradingDate", state.getTradingDate());
         snapshot.put("gainersEnabled", state.isGainersEnabled());
         snapshot.put("losersEnabled", state.isLosersEnabled());
+        snapshot.put("whitelistEnabled", state.isWhitelistEnabled());
         snapshot.put("momentumThresholdPercent", state.getMomentumThresholdPercent());
         snapshot.put("momentumTopCount", state.getMomentumTopCount());
-        snapshot.put("gainers", mapStocks(selection.getCurrentGainers()));
+        snapshot.put("gainers", mapStocks(withWhitelistFirst(selection.getCurrentGainers())));
         snapshot.put("losers", mapStocks(selection.getCurrentLosers()));
         snapshot.put("previousCloseCount", selection.getPreviousCloseCount());
         snapshot.put("livePriceCount", StockSelectionService.getLivePriceCount());
@@ -397,6 +415,20 @@ public class MomentumTradingCoordinator {
         snapshot.put("selectedToday", state.getSelectedToday());
         snapshot.put("executedSchedules", state.getExecutedSchedules());
         return snapshot;
+    }
+
+    private List<StockChange> withWhitelistFirst(List<StockChange> gainers) {
+        if (!state.isWhitelistEnabled()) return gainers;
+        Map<String, StockChange> ordered = new LinkedHashMap<>();
+        Map<String, StockChange> existing = new HashMap<>();
+        for (StockChange stock : gainers) existing.put(stock.getSymbol(), stock);
+        for (String symbol : state.getWhitelist()) {
+            if (state.isBlacklisted(symbol) || state.isReserved(symbol) || state.isSelectedToday(symbol)) continue;
+            StockChange stock = existing.get(symbol);
+            ordered.put(symbol, stock != null ? stock : new StockChange(symbol, 0.0));
+        }
+        for (StockChange stock : gainers) ordered.putIfAbsent(stock.getSymbol(), stock);
+        return new ArrayList<>(ordered.values());
     }
 
     private List<Map<String, Object>> mapStocks(List<StockChange> stocks) {
