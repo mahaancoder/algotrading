@@ -424,7 +424,10 @@ public class MomentumTradingCoordinator {
         Map<String, StockChange> existing = new HashMap<>();
         for (StockChange stock : gainers) existing.put(stock.getSymbol(), stock);
         for (String symbol : state.getWhitelist()) {
-            if (state.isBlacklisted(symbol) || state.isReserved(symbol) || state.isSelectedToday(symbol)) continue;
+            // Keep a whitelisted symbol visible at the top while its BUY is
+            // merely reserved/pending; it leaves the whitelist only after broker
+            // acceptance blacklists it (or the user removes it manually).
+            if (state.isBlacklisted(symbol)) continue;
             StockChange stock = existing.get(symbol);
             ordered.put(symbol, stock != null ? stock : new StockChange(symbol, 0.0));
         }
