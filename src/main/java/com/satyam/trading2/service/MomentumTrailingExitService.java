@@ -41,8 +41,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class MomentumTrailingExitService {
     private static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
-    private static final double ACTIVATION_PERCENT = 0.7;
-    private static final double INITIAL_TRIGGER_PERCENT = 0.5;
+    // Configuration C thresholds are selected from India market time for each position tick.
     private static final double TRAIL_STEP_PERCENT = 0.1;
     private static final double TRAIL_GAP_PERCENT = 0.2;
     private static final double LIMIT_OFFSET_PERCENT = 0.05;
@@ -480,7 +479,8 @@ public class MomentumTrailingExitService {
                 || quantityChanged) {
             state.setAverageBuyPrice(position.getAveragePrice());
             state.setTrackedQuantity(position.getTotalQuantity());
-            state.setActivationPrice(position.getAveragePrice() * (1.0 + ACTIVATION_PERCENT / 100.0));
+            ExitConfig config = exitConfig(LocalTime.now(ZONE));
+            state.setActivationPrice(position.getAveragePrice() * (1.0 + config.activationPercent / 100.0));
             // An accumulation changes both the average cost and the quantity covered
             // by the broker stop. Force a cancel/reconcile/replace even if the stop
             // trigger itself did not move; never leave newly bought shares uncovered.
@@ -490,7 +490,7 @@ public class MomentumTrailingExitService {
             // A higher blended cost basis may increase the required stop. Never lower
             // an already-established trigger after an accumulation or reconciliation.
             if (state.isActivated() && !state.isExitTriggered()) {
-                double initial = position.getAveragePrice() * (1.0 + INITIAL_TRIGGER_PERCENT / 100.0);
+                double initial = position.getAveragePrice() * (1.0 + exitConfig(LocalTime.now(ZONE)).initialTriggerPercent / 100.0);
                 state.setDesiredTriggerPrice(Math.max(state.getDesiredTriggerPrice(), initial));
             }
             stateRepository.save(state);
@@ -500,7 +500,8 @@ public class MomentumTrailingExitService {
     private void updateTrailingLevels(MomentumTrailingState state, Position position, double ltp) {
         double average = position.getAveragePrice();
         if (average <= 0 || state.isEodExitRequested() || state.isExitTriggered()) return;
-        double activation = average * (1.0 + ACTIVATION_PERCENT / 100.0);
+        ExitConfig config = exitConfig(LocalTime.now(ZONE));
+        double activation = average * (1.0 + config.activationPercent / 100.0);
         if (!state.isActivated()) {
             if (ltp < activation) return;
             state.setActivated(true);
@@ -515,7 +516,7 @@ public class MomentumTrailingExitService {
             long completedSteps = stepSize > 0
                     ? Math.max(0L, (long) Math.floor((ltp - activation) / stepSize + 1.0e-9))
                     : 0L;
-            double initialTrigger = average * (1.0 + INITIAL_TRIGGER_PERCENT / 100.0);
+            double initialTrigger = average * (1.0 + config.initialTriggerPercent / 100.0);
             double desiredTrigger = initialTrigger + completedSteps * stepSize;
             state.setDesiredTriggerPrice(desiredTrigger);
             state.setDesiredLimitPrice(desiredTrigger * (1.0 - LIMIT_OFFSET_PERCENT / 100.0));
@@ -555,7 +556,7 @@ public class MomentumTrailingExitService {
         }
         if (state.getExitOrderId() == null) {
             if (!retireLegacyTargets(position)) return;
-            placeStop(position, state, breakEven);
+            placeStop(position, state, breakEven, ltp);
             return;
         }
         ensurePendingOrderRecord(position, state);
@@ -589,7 +590,7 @@ public class MomentumTrailingExitService {
                 return;
             }
             clearCurrentExitOrder(position, state);
-            placeStop(position, state, breakEven);
+            placeStop(position, state, breakEven, ltp);
             return;
         }
         if (isExitTriggered(state)) {
@@ -611,7 +612,7 @@ public class MomentumTrailingExitService {
                 manageExitOrder(position, state, LatestPriceHelper.getLatestPrice(position.getSymbol()), breakEven, true);
                 return;
             }
-            placeStop(position, state, breakEven);
+            placeStop(position, state, breakEven, ltp);
         }
     }
 
@@ -639,7 +640,7 @@ public class MomentumTrailingExitService {
         return true;
     }
 
-    private void placeStop(Position position, MomentumTrailingState state, double breakEven) {
+    private void placeStop(Position position, MomentumTrailingState state, double breakEven, double ltp) {
         // Hold the shared position lock from basis refresh through broker acceptance,
         // local order linking and pending-ledger persistence. A fast fill callback must
         // not arrive before stopLossOrderId and its PendingOrder record are visible.
@@ -650,6 +651,12 @@ public class MomentumTrailingExitService {
             }
             double currentBreakEven = netBreakEven(position);
             if (currentBreakEven <= 0) currentBreakEven = breakEven;
+            double tick = tickSize(position.getSymbol());
+            if (tick <= 0 || ltp + 1.0e-9 < state.getDesiredTriggerPrice() + tick) {
+                alert(position, "WAITING_FOR_SELL_STOP_TRIGGER_CLEARANCE",
+                        "Waiting until LTP is at least one valid instrument tick above the desired SELL SL-LIMIT trigger. No order submitted.");
+                return;
+            }
             PricePair prices = stopPrices(position.getSymbol(), state.getDesiredTriggerPrice(),
                     state.getDesiredLimitPrice(), currentBreakEven);
             if (prices == null) {
@@ -916,6 +923,27 @@ public class MomentumTrailingExitService {
     private double roundToTick(double price, double tick, RoundingMode mode) {
         BigDecimal steps = BigDecimal.valueOf(price).divide(BigDecimal.valueOf(tick), 0, mode);
         return steps.multiply(BigDecimal.valueOf(tick)).setScale(2, RoundingMode.HALF_UP).doubleValue();
+    }
+
+    private ExitConfig exitConfig(LocalTime now) {
+        // 09:15-09:35: Configuration A; 09:36-10:00: Configuration B;
+        // after 10:00: Configuration C. All times are Asia/Kolkata.
+        if (!now.isBefore(LocalTime.of(9, 15)) && !now.isAfter(LocalTime.of(9, 35))) {
+            return new ExitConfig(0.70, 0.50);
+        }
+        if (!now.isBefore(LocalTime.of(9, 36)) && !now.isAfter(LocalTime.of(10, 0))) {
+            return new ExitConfig(0.45, 0.30);
+        }
+        return new ExitConfig(0.20, 0.20);
+    }
+
+    private static final class ExitConfig {
+        final double activationPercent;
+        final double initialTriggerPercent;
+        ExitConfig(double activationPercent, double initialTriggerPercent) {
+            this.activationPercent = activationPercent;
+            this.initialTriggerPercent = initialTriggerPercent;
+        }
     }
 
     private LocalTime parseTime(String text, LocalTime fallback) {
