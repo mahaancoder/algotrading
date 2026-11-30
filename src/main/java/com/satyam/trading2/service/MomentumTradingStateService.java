@@ -189,6 +189,10 @@ public class MomentumTradingStateService {
                     boolean wasAcceptedByOrder = state.acceptedBuySymbols.remove(s);
                     if (wasAcceptedByOrder && !state.manualBlacklist.contains(s)) {
                         state.blacklist.remove(s);
+                        // A broker-confirmed zero-fill rejection/cancellation is not
+                        // a purchase: restore whitelist eligibility if it was removed
+                        // when the BUY request was first accepted.
+                        state.whitelist.add(s);
                     }
                     state.reserved.remove(s);
                     state.selectedToday.remove(s);
