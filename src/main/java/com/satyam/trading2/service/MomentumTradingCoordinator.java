@@ -93,8 +93,9 @@ public class MomentumTradingCoordinator {
 
     public Map<String, Object> executeNewCandidates() {
         selection.updateSelection();
+        Set<String> whitelist = state.isWhitelistEnabled() ? state.getWhitelist() : Collections.emptySet();
         List<Candidate> list = currentCandidates().stream()
-                .filter(c -> !state.hasSeenCandidate(c.symbol))
+                .filter(c -> whitelist.contains(c.symbol) || !state.hasSeenCandidate(c.symbol))
                 .collect(Collectors.toList());
         return executeBatch(list, budgetForNow(), true);
     }
