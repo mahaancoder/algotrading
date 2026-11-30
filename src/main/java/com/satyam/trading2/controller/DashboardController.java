@@ -425,6 +425,19 @@ public class DashboardController {
         return ResponseEntity.ok(momentumActionResult("Removed " + symbol + " from whitelist"));
     }
 
+    @DeleteMapping("/api/momentum/blacklist")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> removeMomentumBlacklist(@RequestParam String symbol) {
+        try {
+            momentumTradingCoordinator.removeBlacklist(symbol);
+            return ResponseEntity.ok(momentumActionResult("Removed " + symbol + " from blacklist"));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(momentumActionResult(e.getMessage()));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(409).body(momentumActionResult(e.getMessage()));
+        }
+    }
+
     @PostMapping("/api/momentum/top-count")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> setMomentumTopCount(@RequestParam int count) {
@@ -465,6 +478,13 @@ public class DashboardController {
     public ResponseEntity<Map<String, Object>> setMomentumLosers(@RequestParam boolean enabled) {
         momentumTradingCoordinator.setLosersEnabled(enabled);
         return ResponseEntity.ok(momentumActionResult("Losers " + (enabled ? "enabled" : "disabled")));
+    }
+
+    @PostMapping("/api/momentum/whitelist-enabled")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> setMomentumWhitelistEnabled(@RequestParam boolean enabled) {
+        momentumTradingCoordinator.setWhitelistEnabled(enabled);
+        return ResponseEntity.ok(momentumActionResult("Whitelist entries " + (enabled ? "enabled" : "disabled")));
     }
 
     private Map<String, Object> momentumActionResult(String message) {
