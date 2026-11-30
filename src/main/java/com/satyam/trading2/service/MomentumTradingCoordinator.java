@@ -314,7 +314,7 @@ public class MomentumTradingCoordinator {
         }
         if (state.isGainersEnabled()) {
             for (StockChange stock : selection.getCurrentGainers()) {
-                map.put(stock.getSymbol(), new Candidate(stock.getSymbol(),
+                map.putIfAbsent(stock.getSymbol(), new Candidate(stock.getSymbol(),
                         EntryType.TOP_GAINER, "Scheduled top gainer entry"));
             }
         }
