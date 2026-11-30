@@ -30,6 +30,7 @@ import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.*;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.time.*;
@@ -558,7 +559,7 @@ public class BreezeHistoricalDataDownloadRunner {
         return istTime.format(API_TIME);
     }
 
-    private boolean isNonEmptyParquet(Path path) {
+    private boolean isNonEmptyParquet(Path path) throws IOException {
         if (!Files.exists(path) || Files.size(path) == 0) return false;
         try {
             ParquetMetadata metadata = ParquetFileReader.readFooter(
