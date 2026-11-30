@@ -188,6 +188,16 @@
 
 <h1>🤖 Kite Pro Trader (Paper Trading Live)</h1>
 
+<div class="card" id="historicalDataPanel">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+    <div>
+      <h3 style="margin:0 0 6px 0;">Historical Market Data</h3>
+      <div id="historicalDataStatus" class="small" style="color:#aaa;">Not started — collection does not run during application startup.</div>
+    </div>
+    <button id="historicalDataStartBtn" class="reserved-btn secondary" onclick="startHistoricalDataDownload()">Start Data Collection</button>
+  </div>
+</div>
+
 <div class="card" id="momentumTradingPanel">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
     <h3 style="margin:0;">Scheduled Momentum Trading</h3>
@@ -1161,6 +1171,30 @@
             alert('Failed to set default broker. Please try again.');
         });
     }
+
+    function refreshHistoricalDataStatus(){
+        fetch('/api/historical-data/download/status')
+            .then(r=>r.json())
+            .then(s=>{
+                const status=document.getElementById('historicalDataStatus');
+                const button=document.getElementById('historicalDataStartBtn');
+                if(status) status.textContent=(s.status||'UNKNOWN')+' — '+(s.message||'');
+                if(button) button.disabled=!!s.running;
+            })
+            .catch(e=>console.error('Historical download status failed',e));
+    }
+    function startHistoricalDataDownload(){
+        const button=document.getElementById('historicalDataStartBtn');
+        const status=document.getElementById('historicalDataStatus');
+        if(button) button.disabled=true;
+        if(status) status.textContent='Starting historical data collection...';
+        fetch('/api/historical-data/download',{method:'POST'})
+            .then(async r=>{const d=await r.json();if(!r.ok)throw new Error(d.message||'Could not start download');return d;})
+            .then(d=>{if(status)status.textContent=(d.status||'RUNNING')+' — '+(d.message||'');refreshHistoricalDataStatus();})
+            .catch(e=>{if(status)status.textContent='Failed to start: '+e.message;if(button)button.disabled=false;});
+    }
+    refreshHistoricalDataStatus();
+    setInterval(refreshHistoricalDataStatus,5000);
 
     function momentumRequest(url, method, body) {
         const options={method:method,headers:{}};
