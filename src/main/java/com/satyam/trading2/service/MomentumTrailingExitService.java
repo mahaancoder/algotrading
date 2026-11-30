@@ -41,8 +41,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class MomentumTrailingExitService {
     private static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
-    private static final double ACTIVATION_PERCENT = 0.7;
-    private static final double INITIAL_TRIGGER_PERCENT = 0.5;
+    // Configuration C thresholds are selected from India market time for each position tick.
     private static final double TRAIL_STEP_PERCENT = 0.1;
     private static final double TRAIL_GAP_PERCENT = 0.2;
     private static final double LIMIT_OFFSET_PERCENT = 0.05;
@@ -279,7 +278,8 @@ public class MomentumTrailingExitService {
                 }
             }
         }
-        if (!state.isActivated() && (state.getExitOrderId() != null || position.getStopLossOrderId() != null)) {
+        if (!state.isActivated() && (state.getExitOrderId() != null || position.getStopLossOrderId() != null)
+                && !"AFTERNOON_LIMIT".equals(state.getPhase())) {
             alert(position, "TRAILING_STATE_MISSING_FOR_EXISTING_ORDER",
                     "A protective SELL exists but its persisted activation/high-water state is missing. Manual reconciliation required.");
             return;
@@ -372,6 +372,13 @@ public class MomentumTrailingExitService {
             return;
         }
 
+        // From 14:00 IST, positions that never activated trailing get one resting
+        // SELL LIMIT at +0.05% over average BUY price. Already-activated trailing
+        // positions continue under their existing trailing stop.
+        if (!state.isActivated() && !now.isBefore(LocalTime.of(14, 0))) {
+            placeAfternoonLimit(position, state, breakEven);
+            return;
+        }
         if (!state.isActivated()) return;
         double triggerToWatch = Math.max(state.getWorkingTriggerPrice(), state.getDesiredTriggerPrice());
         if (triggerToWatch > 0 && ltp <= triggerToWatch) {
@@ -480,7 +487,8 @@ public class MomentumTrailingExitService {
                 || quantityChanged) {
             state.setAverageBuyPrice(position.getAveragePrice());
             state.setTrackedQuantity(position.getTotalQuantity());
-            state.setActivationPrice(position.getAveragePrice() * (1.0 + ACTIVATION_PERCENT / 100.0));
+            ExitConfig config = exitConfig(LocalTime.now(ZONE));
+            state.setActivationPrice(position.getAveragePrice() * (1.0 + config.activationPercent / 100.0));
             // An accumulation changes both the average cost and the quantity covered
             // by the broker stop. Force a cancel/reconcile/replace even if the stop
             // trigger itself did not move; never leave newly bought shares uncovered.
@@ -490,7 +498,7 @@ public class MomentumTrailingExitService {
             // A higher blended cost basis may increase the required stop. Never lower
             // an already-established trigger after an accumulation or reconciliation.
             if (state.isActivated() && !state.isExitTriggered()) {
-                double initial = position.getAveragePrice() * (1.0 + INITIAL_TRIGGER_PERCENT / 100.0);
+                double initial = position.getAveragePrice() * (1.0 + exitConfig(LocalTime.now(ZONE)).initialTriggerPercent / 100.0);
                 state.setDesiredTriggerPrice(Math.max(state.getDesiredTriggerPrice(), initial));
             }
             stateRepository.save(state);
@@ -499,8 +507,10 @@ public class MomentumTrailingExitService {
 
     private void updateTrailingLevels(MomentumTrailingState state, Position position, double ltp) {
         double average = position.getAveragePrice();
-        if (average <= 0 || state.isEodExitRequested() || state.isExitTriggered()) return;
-        double activation = average * (1.0 + ACTIVATION_PERCENT / 100.0);
+        if (average <= 0 || state.isEodExitRequested() || state.isExitTriggered()
+                || "AFTERNOON_LIMIT".equals(state.getPhase())) return;
+        ExitConfig config = exitConfig(LocalTime.now(ZONE));
+        double activation = average * (1.0 + config.activationPercent / 100.0);
         if (!state.isActivated()) {
             if (ltp < activation) return;
             state.setActivated(true);
@@ -515,7 +525,7 @@ public class MomentumTrailingExitService {
             long completedSteps = stepSize > 0
                     ? Math.max(0L, (long) Math.floor((ltp - activation) / stepSize + 1.0e-9))
                     : 0L;
-            double initialTrigger = average * (1.0 + INITIAL_TRIGGER_PERCENT / 100.0);
+            double initialTrigger = average * (1.0 + config.initialTriggerPercent / 100.0);
             double desiredTrigger = initialTrigger + completedSteps * stepSize;
             state.setDesiredTriggerPrice(desiredTrigger);
             state.setDesiredLimitPrice(desiredTrigger * (1.0 - LIMIT_OFFSET_PERCENT / 100.0));
@@ -555,7 +565,7 @@ public class MomentumTrailingExitService {
         }
         if (state.getExitOrderId() == null) {
             if (!retireLegacyTargets(position)) return;
-            placeStop(position, state, breakEven);
+            placeStop(position, state, breakEven, ltp);
             return;
         }
         ensurePendingOrderRecord(position, state);
@@ -589,7 +599,7 @@ public class MomentumTrailingExitService {
                 return;
             }
             clearCurrentExitOrder(position, state);
-            placeStop(position, state, breakEven);
+            placeStop(position, state, breakEven, ltp);
             return;
         }
         if (isExitTriggered(state)) {
@@ -611,7 +621,7 @@ public class MomentumTrailingExitService {
                 manageExitOrder(position, state, LatestPriceHelper.getLatestPrice(position.getSymbol()), breakEven, true);
                 return;
             }
-            placeStop(position, state, breakEven);
+            placeStop(position, state, breakEven, ltp);
         }
     }
 
@@ -639,7 +649,86 @@ public class MomentumTrailingExitService {
         return true;
     }
 
-    private void placeStop(Position position, MomentumTrailingState state, double breakEven) {
+    private void placeAfternoonLimit(Position position, MomentumTrailingState state, double breakEven) {
+        if (!liveEnabled) {
+            alert(position, "AFTERNOON_LIMIT_SHADOW_ONLY",
+                    "14:00 IST afternoon SELL LIMIT condition reached; shadow mode did not submit an order.");
+            return;
+        }
+        synchronized (SellLifecycleLockRegistry.lockFor(position)) {
+            if (!position.isOpen() || position.getTotalQuantity() <= 0) return;
+            if (!areMomentumBuysDrained(position)) return;
+
+            if (state.getExitOrderId() != null) {
+                ensurePendingOrderRecord(position, state);
+                PendingOrder working = pendingOrderRepository.findByBrokerAndBrokerOrderId(
+                        brokerOrderRouter.brokerOf(position), state.getExitOrderId()).orElse(null);
+                if (working == null) {
+                    alert(position, "AFTERNOON_LIMIT_LEDGER_MISSING",
+                            "Cannot verify the existing afternoon SELL order. No replacement submitted.");
+                    return;
+                }
+                if (working.getState() == com.satyam.trading2.datamodel.PendingOrderState.COMPLETE
+                        || working.getFilledQty() > 0
+                        || working.getState() == com.satyam.trading2.datamodel.PendingOrderState.PARTIALLY_FILLED) {
+                    alert(position, "AFTERNOON_LIMIT_FILL_RECONCILIATION",
+                            "Afternoon SELL has broker-reported fills. Waiting for position accounting/reconciliation.");
+                    return;
+                }
+                if (working.getState() != com.satyam.trading2.datamodel.PendingOrderState.CANCELLED
+                        && working.getState() != com.satyam.trading2.datamodel.PendingOrderState.REJECTED) {
+                    return; // Keep the resting order; never churn it.
+                }
+                if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(
+                        position, state.getExitOrderId(), 3000L)) {
+                    alert(position, "AFTERNOON_LIMIT_TERMINAL_UNCONFIRMED",
+                            "Afternoon SELL is terminal but cancellation/fill reconciliation is not confirmed. Replacement blocked.");
+                    return;
+                }
+                clearCurrentExitOrder(position, state);
+            }
+
+            if (!retireLegacyTargets(position)) return;
+            double currentBreakEven = netBreakEven(position);
+            if (currentBreakEven <= 0) {
+                alert(position, "BREAK_EVEN_NOT_CONFIGURED",
+                        "Cannot submit the afternoon SELL LIMIT without broker-specific net break-even configuration.");
+                return;
+            }
+            double rawLimit = position.getAveragePrice() * 1.0005;
+            double limit = ceilToTick(position.getSymbol(), rawLimit);
+            if (limit <= 0 || limit + 1.0e-9 < currentBreakEven) {
+                alert(position, "AFTERNOON_LIMIT_BELOW_BREAK_EVEN",
+                        "The +0.05% afternoon SELL LIMIT would be below estimated net break-even after tick rounding. Strict no-loss protection blocked the order.");
+                return;
+            }
+            int quantity = position.getTotalQuantity();
+            String orderId = brokerOrderRouter.placeLimitSell(position, position.getSymbol(),
+                    limit, quantity, false, position.getStrategy());
+            if (orderId == null) {
+                alert(position, "AFTERNOON_LIMIT_SUBMISSION_FAILED",
+                        "Broker did not confirm acceptance of the 14:00 afternoon SELL LIMIT.");
+                return;
+            }
+            position.setStopLossOrderId(orderId);
+            positionManager.updatePosition(position);
+            synchronized (state) {
+                state.setExitOrderId(orderId);
+                state.setExitOrderIsStopLoss(false);
+                state.setWorkingTriggerPrice(0);
+                state.setWorkingLimitPrice(limit);
+                state.setWorkingOrderQuantity(quantity);
+                state.setLastOrderActionAt(System.currentTimeMillis());
+                state.setPhase("AFTERNOON_LIMIT");
+                stateRepository.save(state);
+            }
+            persistPendingOrder(position, orderId, limit, quantity);
+            log.info("[MomentumTrailing] Afternoon SELL LIMIT placed {} qty={} limit={}",
+                    position.getSymbol(), quantity, limit);
+        }
+    }
+
+    private void placeStop(Position position, MomentumTrailingState state, double breakEven, double ltp) {
         // Hold the shared position lock from basis refresh through broker acceptance,
         // local order linking and pending-ledger persistence. A fast fill callback must
         // not arrive before stopLossOrderId and its PendingOrder record are visible.
@@ -650,6 +739,12 @@ public class MomentumTrailingExitService {
             }
             double currentBreakEven = netBreakEven(position);
             if (currentBreakEven <= 0) currentBreakEven = breakEven;
+            double tick = tickSize(position.getSymbol());
+            if (tick <= 0 || ltp + 1.0e-9 < state.getDesiredTriggerPrice() + tick) {
+                alert(position, "WAITING_FOR_SELL_STOP_TRIGGER_CLEARANCE",
+                        "Waiting until LTP is at least one valid instrument tick above the desired SELL SL-LIMIT trigger. No order submitted.");
+                return;
+            }
             PricePair prices = stopPrices(position.getSymbol(), state.getDesiredTriggerPrice(),
                     state.getDesiredLimitPrice(), currentBreakEven);
             if (prices == null) {
@@ -916,6 +1011,27 @@ public class MomentumTrailingExitService {
     private double roundToTick(double price, double tick, RoundingMode mode) {
         BigDecimal steps = BigDecimal.valueOf(price).divide(BigDecimal.valueOf(tick), 0, mode);
         return steps.multiply(BigDecimal.valueOf(tick)).setScale(2, RoundingMode.HALF_UP).doubleValue();
+    }
+
+    private ExitConfig exitConfig(LocalTime now) {
+        // 09:15-09:35: Configuration A; 09:36-10:00: Configuration B;
+        // after 10:00: Configuration C. All times are Asia/Kolkata.
+        if (!now.isBefore(LocalTime.of(9, 15)) && !now.isAfter(LocalTime.of(9, 35))) {
+            return new ExitConfig(0.70, 0.50);
+        }
+        if (!now.isBefore(LocalTime.of(9, 36)) && !now.isAfter(LocalTime.of(10, 0))) {
+            return new ExitConfig(0.45, 0.30);
+        }
+        return new ExitConfig(0.25, 0.20);
+    }
+
+    private static final class ExitConfig {
+        final double activationPercent;
+        final double initialTriggerPercent;
+        ExitConfig(double activationPercent, double initialTriggerPercent) {
+            this.activationPercent = activationPercent;
+            this.initialTriggerPercent = initialTriggerPercent;
+        }
     }
 
     private LocalTime parseTime(String text, LocalTime fallback) {
