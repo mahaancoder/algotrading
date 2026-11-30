@@ -507,7 +507,8 @@ public class MomentumTrailingExitService {
 
     private void updateTrailingLevels(MomentumTrailingState state, Position position, double ltp) {
         double average = position.getAveragePrice();
-        if (average <= 0 || state.isEodExitRequested() || state.isExitTriggered()) return;
+        if (average <= 0 || state.isEodExitRequested() || state.isExitTriggered()
+                || "AFTERNOON_LIMIT".equals(state.getPhase())) return;
         ExitConfig config = exitConfig(LocalTime.now(ZONE));
         double activation = average * (1.0 + config.activationPercent / 100.0);
         if (!state.isActivated()) {
