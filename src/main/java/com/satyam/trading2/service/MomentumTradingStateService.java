@@ -75,13 +75,14 @@ public class MomentumTradingStateService {
     private void rollDate() {
         String today = LocalDate.now(ZONE).toString();
         if (!today.equals(state.tradingDate)) {
-            boolean g = state.gainersEnabled, l = state.losersEnabled;
+            boolean g = state.gainersEnabled, l = state.losersEnabled, w = state.whitelistEnabled;
             double threshold = state.momentumThresholdPercent;
             int topCount = state.momentumTopCount;
             state = new State();
             state.tradingDate = today;
             state.gainersEnabled = g;
             state.losersEnabled = l;
+            state.whitelistEnabled = w;
             state.momentumThresholdPercent = threshold;
             state.momentumTopCount = topCount;
         }
@@ -239,6 +240,19 @@ public class MomentumTradingStateService {
         if (s != null) synchronized (lock) { state.whitelist.remove(s); persist(); }
     }
 
+    public void removeBlacklist(String raw) {
+        String s = requireSymbol(raw);
+        synchronized (lock) {
+            if (state.reserved.contains(s)) {
+                throw new IllegalStateException("Cannot remove " + s + " from blacklist while its BUY is pending or partially filled");
+            }
+            state.blacklist.remove(s);
+            state.manualBlacklist.remove(s);
+            state.acceptedBuySymbols.remove(s);
+            persist();
+        }
+    }
+
     public void markCandidatesSeen(Set<String> symbols) {
         synchronized (lock) {
             if (symbols != null) for (String raw : symbols) {
@@ -276,6 +290,8 @@ public class MomentumTradingStateService {
 
     public void setGainersEnabled(boolean v) { synchronized (lock) { state.gainersEnabled=v; persist(); } }
     public void setLosersEnabled(boolean v) { synchronized (lock) { state.losersEnabled=v; persist(); } }
+    public void setWhitelistEnabled(boolean v) { synchronized (lock) { state.whitelistEnabled=v; persist(); } }
+    public boolean isWhitelistEnabled() { synchronized (lock) { return state.whitelistEnabled; } }
     public boolean isGainersEnabled() { synchronized (lock) { return state.gainersEnabled; } }
     public boolean isLosersEnabled() { synchronized (lock) { return state.losersEnabled; } }
     public boolean isBlacklisted(String s) { synchronized (lock) { return state.blacklist.contains(normalizeSymbol(s)); } }
@@ -329,6 +345,7 @@ public class MomentumTradingStateService {
         public Set<String> executedSchedules = new LinkedHashSet<>();
         public boolean gainersEnabled = true;
         public boolean losersEnabled = true;
+        public boolean whitelistEnabled = true;
         public double momentumThresholdPercent = 2.0;
         public int momentumTopCount = 10;
     }
