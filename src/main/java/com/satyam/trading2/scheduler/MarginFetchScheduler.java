@@ -40,14 +40,27 @@ public class MarginFetchScheduler {
     // or after a restart, and retries until each broker is logged in.
     @Scheduled(initialDelay = 180_000, fixedDelay = 60_000)
     public void setDailyBudgets() {
+        refreshBudgets(false);
+    }
+
+    /** Force a broker margin refresh from the dashboard, bypassing the scheduled market-open pause. */
+    public synchronized Map<String, Object> refreshNow() {
+        return refreshBudgets(true);
+    }
+
+    private synchronized Map<String, Object> refreshBudgets(boolean forced) {
+        Map<String, Object> result = new java.util.LinkedHashMap<>();
+        Map<String, String> brokerStatus = new java.util.LinkedHashMap<>();
         try {
             // Skip the market-open window (9:14–9:20 AM IST): available margin is
             // volatile as opening orders settle, so we avoid caching a misleading
             // budget during this period. Pinned to IST regardless of JVM timezone.
             LocalTime now = LocalTime.now(java.time.ZoneId.of("Asia/Kolkata"));
-            if (!now.isBefore(LocalTime.of(9, 14)) && now.isBefore(LocalTime.of(9, 20))) {
+            if (!forced && !now.isBefore(LocalTime.of(9, 14)) && now.isBefore(LocalTime.of(9, 20))) {
 //                System.out.println("⏸️ [MarginFetchScheduler] Skipping budget fetch during 9:14–9:20 AM IST window");
-                return;
+                result.put("success", false);
+                result.put("message", "Scheduled margin refresh is paused during 09:14–09:20 IST; use manual refresh to override.");
+                return result;
             }
 
             // Fetch Kite funds only when logged in (avoids noisy 401s off-hours)
@@ -56,7 +69,9 @@ public class MarginFetchScheduler {
                 if (availableFunds != null) {
                     brokerAvailableFunds.put("KITE", availableFunds);
                     applyTimeBasedBudget("KITE", availableFunds);
+                    brokerStatus.put("KITE", "refreshed");
                 } else {
+                    brokerStatus.put("KITE", "failed: margin API returned no value");
                     // Live fetch failed this tick — still apply the current time-slot
                     // multiplier against the last known balance so the budget stays
                     // fresh across time slots instead of falling back to the default.
@@ -68,6 +83,7 @@ public class MarginFetchScheduler {
                     }
                 }
             } else {
+                brokerStatus.put("KITE", "skipped: not authenticated");
 //                System.out.println("⚠️ [MarginFetchScheduler] KITE | not authenticated — skipping budget (will retry in 5m)");
             }
 
@@ -78,6 +94,7 @@ public class MarginFetchScheduler {
                 try {
                     BrokerFunds funds = broker.getFunds();
                     if (funds == null) {
+                        brokerStatus.put(name, "failed: broker returned no funds snapshot");
 //                        System.out.println("⚠️ [MarginFetchScheduler] " + name
 //                                + " | getFunds() returned null — skipping (likely not authenticated)");
                         continue;
@@ -92,6 +109,7 @@ public class MarginFetchScheduler {
                         brokerAvailableFunds.put(name, funds.getAvailableMargin());
                         // Per-broker budget uses the same time-based multiplier
                         applyTimeBasedBudget(name, funds.getAvailableMargin());
+                        brokerStatus.put(name, "refreshed");
                     } else {
                         // Live fetch returned 0 this tick — keep the budget fresh
                         // against the last known balance if we have one.
@@ -104,14 +122,24 @@ public class MarginFetchScheduler {
                         }
                     }
                 } catch (Exception e) {
+                    brokerStatus.put(name, "failed: " + e.getMessage());
 //                    System.out.println("❌ [MarginFetchScheduler] Failed to fetch funds for "
 //                            + name + ": " + e.getMessage());
                 }
             }
 
         } catch (Exception e) {
-            log.error("❌ Failed to set daily budgets: {}", e.getMessage());
+            log.error("❌ Failed to set daily budgets: {}", e.getMessage(), e);
+            result.put("success", false);
+            result.put("message", e.getMessage());
         }
+        result.put("success", !brokerStatus.isEmpty() && brokerStatus.values().stream().anyMatch(v -> "refreshed".equals(v)));
+        result.put("brokers", brokerStatus);
+        result.put("availableFunds", getAllBrokerAvailableFunds());
+        result.put("budgets", getAllBrokerBudgets());
+        result.put("timestamp", System.currentTimeMillis());
+        result.put("message", Boolean.TRUE.equals(result.get("success")) ? "Margin refresh completed" : "No broker margin was refreshed; check broker status");
+        return result;
     }
 
     /**
