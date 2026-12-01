@@ -36,10 +36,10 @@ public class MomentumTradingCoordinator {
     @org.springframework.beans.factory.annotation.Value("${momentum.trailing.entry-cutoff:14:55}")
     private String momentumEntryCutoff;
 
-    @org.springframework.beans.factory.annotation.Value("${momentum.trailing.live-enabled:false}")
+    @org.springframework.beans.factory.annotation.Value("${momentum.trailing.live-enabled:true}")
     private boolean momentumTrailingLiveEnabled;
 
-    @org.springframework.beans.factory.annotation.Value("${momentum.trailing.enabled:false}")
+    @org.springframework.beans.factory.annotation.Value("${momentum.trailing.enabled:true}")
     private boolean momentumTrailingEnabled;
 
     private final StockSelectionService selection;
