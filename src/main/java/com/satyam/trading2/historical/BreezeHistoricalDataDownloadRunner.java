@@ -389,7 +389,7 @@ public class BreezeHistoricalDataDownloadRunner {
                         .queryParam("from_date", toUtc(from))
                         .queryParam("to_date", toUtc(to))
                         .queryParam("stock_code", stockCode)
-                        .queryParam("exch_code", "NSE")
+                        .queryParam("exchange_code", "NSE")
                         .queryParam("product_type", "cash")
                         .build().encode().toUri();
 
@@ -457,7 +457,7 @@ public class BreezeHistoricalDataDownloadRunner {
 
         if (candles.isEmpty()) {
             throw new IOException("Refusing to create an empty Parquet file for " + symbol + " " + date
-                    + ". No candles fell inside [09:15, 11:00) IST; inspect cached JSON and timestamps.");
+                    + ". No candles fell inside [09:15, 15:00) IST; inspect cached JSON and timestamps.");
         }
 
         Path parent = destination.getParent();

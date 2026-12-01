@@ -29,7 +29,7 @@ public class MomentumTradingStateService {
     private final ObjectMapper mapper;
     private final PendingOrderRepository orders;
     private final Object lock = new Object();
-    @Value("${momentum.state.file.path:/home/ec2-user/momentum_trading_state.json}")
+    @Value("${momentum.state.file.path:./data/momentum_trading_state.json}")
     private String filePath;
     private State state = new State();
 

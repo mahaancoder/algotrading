@@ -5,6 +5,7 @@ import com.satyam.trading2.datamodel.TradeSignal;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Value;
 
 import javax.annotation.PostConstruct;
 import java.io.*;
@@ -25,7 +26,8 @@ public class SignalAnalyticsService {
 
     // ⚠️ MEMORY FIX: Only keep today's signals in memory, not entire history
     private final List<SignalRecord> todaySignalRecords = new CopyOnWriteArrayList<>();
-    private final String SIGNAL_FILE = "/home/ec2-user/buy_signals.csv";
+    @Value("${signals.file.path:${trading.data.dir:./data}/buy_signals.csv}")
+    private String signalFile;
 
     // Statistics (in-memory for quick access)
     private final Map<String, Integer> executedCountByStrategy = new ConcurrentHashMap<>();
@@ -76,11 +78,11 @@ public class SignalAnalyticsService {
      * Persist a signal record to CSV file
      */
     private void persistSignal(SignalRecord record) {
-        try (FileWriter fw = new FileWriter(SIGNAL_FILE, true)) {
+        try (FileWriter fw = new FileWriter(signalFile, true)) {
             fw.write(record.toCsvLine() + "\n");
             fw.flush();
         } catch (IOException e) {
-            log.error("❌ Error saving signal to {}: {}", SIGNAL_FILE, e.getMessage());
+            log.error("❌ Error saving signal to {}: {}", signalFile, e.getMessage());
         }
     }
     
@@ -93,11 +95,13 @@ public class SignalAnalyticsService {
         // Set today's start timestamp
         todayStartTimestamp = getTodayStartTimestamp();
 
-        File file = new File(SIGNAL_FILE);
+        File file = new File(signalFile);
         if (!file.exists()) {
             log.info("📊 No existing signal history file found. Starting fresh.");
             // Create file with header
-            try (FileWriter fw = new FileWriter(SIGNAL_FILE)) {
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            try (FileWriter fw = new FileWriter(file)) {
                 fw.write("timestamp,symbol,strategy,entryPrice,stopLoss,target,quantity,reason,entryType,executed,rejectionReason,capitalRequired\n");
             } catch (IOException e) {
                 log.error("❌ Error creating signal file: {}", e.getMessage());

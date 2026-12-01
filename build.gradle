@@ -16,6 +16,11 @@ configurations {
     compileOnly {
         extendsFrom annotationProcessor
     }
+
+    // Spring Boot uses Logback. Hadoop brings an incompatible second SLF4J binding.
+    configureEach {
+        exclude group: 'org.slf4j', module: 'slf4j-reload4j'
+    }
 }
 
 repositories {
