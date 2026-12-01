@@ -291,8 +291,7 @@
             <div id="momentumTrailingToggleStatus" class="small" style="margin-top:6px;">Loading status…</div>
         </div>
         <div style="display:flex;gap:8px;">
-            <button id="momentumTrailingEnableBtn" class="product-toggle-btn enabled" onclick="setMomentumTrailingEnabled(true)">TRAILING ON</button>
-            <button id="momentumTrailingDisableBtn" class="product-toggle-btn disabled" onclick="setMomentumTrailingEnabled(false)">TRAILING OFF</button>
+            <button id="momentumTrailingToggleBtn" class="product-toggle-btn enabled" onclick="toggleMomentumTrailing()">TRAILING: ON</button>
         </div>
     </div>
     <div class="small" style="margin-top:8px;">Turning this off does not cancel an existing broker SL-LIMIT order. Such orders remain active at Kite; the app stops updating them until trailing is enabled again.</div>
@@ -689,11 +688,13 @@
     // ─────────────────────────────────────────────────────────────────────
     function renderMomentumTrailingStatus(data){
         const status=document.getElementById('momentumTrailingToggleStatus');
-        const on=document.getElementById('momentumTrailingEnableBtn');
-        const off=document.getElementById('momentumTrailingDisableBtn');
+        const toggle=document.getElementById('momentumTrailingToggleBtn');
         if(status) status.textContent='Runtime: '+(data.enabled?'ENABLED':'DISABLED')+' • Live order permission (server config): '+(data.liveEnabled?'ENABLED':'DISABLED');
-        if(on) { on.disabled=!!data.enabled; on.className='product-toggle-btn '+(data.enabled?'disabled':'enabled'); }
-        if(off) { off.disabled=!data.enabled; off.className='product-toggle-btn '+(data.enabled?'enabled':'disabled'); }
+        if(toggle) {
+            toggle.textContent='TRAILING: '+(data.enabled?'ON':'OFF');
+            toggle.className='product-toggle-btn '+(data.enabled?'enabled':'disabled');
+            toggle.setAttribute('aria-pressed',data.enabled?'true':'false');
+        }
     }
     async function loadMomentumTrailingFeatureStatus(){
         try {
@@ -706,12 +707,12 @@
             if(status) status.textContent='Unable to load trailing feature status: '+e.message;
         }
     }
-    async function setMomentumTrailingEnabled(enabled){
-        const on=document.getElementById('momentumTrailingEnableBtn');
-        const off=document.getElementById('momentumTrailingDisableBtn');
+    async function toggleMomentumTrailing(){
+        const toggle=document.getElementById('momentumTrailingToggleBtn');
         const status=document.getElementById('momentumTrailingToggleStatus');
-        if(on) on.disabled=true;
-        if(off) off.disabled=true;
+        const currentlyEnabled=toggle && toggle.textContent.trim().endsWith('ON');
+        const enabled=!currentlyEnabled;
+        if(toggle) toggle.disabled=true;
         if(status) status.textContent='Saving trailing setting…';
         try {
             const response=await fetch('/api/momentum/trailing/enabled?enabled='+enabled,{method:'POST'});
@@ -722,6 +723,8 @@
         } catch(e) {
             if(status) status.textContent='Failed to update trailing setting: '+e.message;
             loadMomentumTrailingFeatureStatus();
+        } finally {
+            if(toggle) toggle.disabled=false;
         }
     }
     loadMomentumTrailingFeatureStatus();
