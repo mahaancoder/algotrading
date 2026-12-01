@@ -135,8 +135,13 @@ public final class MomentumTrailingPolicy {
         if (position.getAveragePrice() <= 0) return "average BUY price is missing or invalid";
         if (position.getTotalQuantity() <= 0) return "open position quantity is zero";
         if (position.getPositionType() != Position.PositionType.INTRADAY) return "position is not MIS/INTRADAY";
-        if (!Boolean.parseBoolean(environment.getProperty("momentum.trailing.enabled", "false"))) {
-            return "momentum.trailing.enabled=false";
+        if (!isRuntimeEnabled(environment)) {
+            // If a broker SL-LIMIT is already attached, retain exit ownership so
+            // legacy target schedulers cannot replace it while the dashboard switch is OFF.
+            if (position.getStopLossOrderId() != null && !position.getStopLossOrderId().trim().isEmpty()) {
+                return null;
+            }
+            return "momentum trailing is disabled from the dashboard";
         }
         if (!Boolean.parseBoolean(environment.getProperty("momentum.trailing.live-enabled", "false"))) {
             return "momentum.trailing.live-enabled=false (shadow mode only)";
@@ -174,6 +179,24 @@ public final class MomentumTrailingPolicy {
             return "trailing state file/directory is not writable";
         }
         return null;
+    }
+
+
+    private static boolean isRuntimeEnabled(Environment environment) {
+        String config = environment.getProperty("momentum.trailing.runtime-config-file",
+                "/home/ec2-user/momentum_trailing_runtime.json");
+        Path path = Paths.get(config);
+        if (!Files.exists(path)) {
+            return Boolean.parseBoolean(environment.getProperty("momentum.trailing.enabled", "false"));
+        }
+        try {
+            com.fasterxml.jackson.databind.JsonNode node =
+                    new com.fasterxml.jackson.databind.ObjectMapper().readTree(path.toFile());
+            return node != null && node.has("enabled") && node.get("enabled").isBoolean()
+                    && node.get("enabled").asBoolean();
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public static boolean isStateStoreWritable(Environment environment) {
