@@ -62,7 +62,7 @@ public class MomentumTrailingExitService {
     private volatile boolean stateStoreUnavailableLogged;
     private volatile boolean featureDisabledLogged;
 
-    @Value("${momentum.trailing.enabled:false}")
+    @Value("${momentum.trailing.enabled:true}")
     private boolean enabled;
 
     public boolean isEnabled() {
@@ -120,7 +120,7 @@ public class MomentumTrailingExitService {
         return liveEnabled;
     }
 
-    @Value("${momentum.trailing.live-enabled:false}")
+    @Value("${momentum.trailing.live-enabled:true}")
     private boolean liveEnabled;
 
     @Value("${momentum.trailing.entry-cutoff:14:55}")
