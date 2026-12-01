@@ -139,7 +139,31 @@ public class DashboardController {
         Map<String, Object> response = new HashMap<>();
         response.put("enabled", momentumTrailingExitService.isEnabled());
         response.put("liveEnabled", momentumTrailingExitService.isLiveEnabled());
+        response.put("broker", "KITE");
+        response.put("strategy", "Dip-Accumulator-Momentum");
+        response.put("disableBehavior", momentumTrailingExitService.getDisableBehavior());
         return ResponseEntity.ok(response);
+    }
+
+    @PostMapping("/api/momentum/trailing/enabled")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> setMomentumTrailingEnabled(@RequestParam boolean enabled) {
+        Map<String, Object> response = new HashMap<>();
+        try {
+            boolean applied = momentumTrailingExitService.setEnabled(enabled);
+            response.put("success", true);
+            response.put("enabled", applied);
+            response.put("liveEnabled", momentumTrailingExitService.isLiveEnabled());
+            response.put("message", applied
+                    ? "Kite momentum trailing enabled. Live order placement still requires the configured live opt-in and all policy checks."
+                    : "Kite momentum trailing disabled. Existing broker SL-LIMIT orders are left active; no new trailing updates will be sent.");
+            return ResponseEntity.ok(response);
+        } catch (IllegalStateException e) {
+            response.put("success", false);
+            response.put("message", e.getMessage());
+            response.put("enabled", momentumTrailingExitService.isEnabled());
+            return ResponseEntity.status(500).body(response);
+        }
     }
 
     @PostMapping("/api/margins/refresh")
