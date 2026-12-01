@@ -100,7 +100,6 @@ public class MomentumTrailingExitService {
      */
     public void onPriceTick(String symbol, double ltp) {
         // This trailing SL-LIMIT implementation is intentionally Kite-only.
-        if (!enabled) return;
         if (!enabled || symbol == null || !Double.isFinite(ltp) || ltp <= 0) return;
         if (!MomentumTrailingPolicy.isStateStoreWritable(environment)) return;
         for (Position position : positionManager.getPositionsForSymbol(symbol).values()) {
