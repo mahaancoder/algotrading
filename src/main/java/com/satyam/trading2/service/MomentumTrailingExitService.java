@@ -61,6 +61,7 @@ public class MomentumTrailingExitService {
     private final Map<String, Long> buyCancelAlertAt = new ConcurrentHashMap<>();
     private final Map<String, Long> alertFallbackAt = new ConcurrentHashMap<>();
     private volatile boolean stateStoreUnavailableLogged;
+    private volatile boolean featureDisabledLogged;
 
     @Value("${momentum.trailing.enabled:false}")
     private boolean enabled;
@@ -161,7 +162,14 @@ public class MomentumTrailingExitService {
 
     @Scheduled(fixedDelayString = "${momentum.trailing.poll-ms:1000}")
     public void manageMomentumPositions() {
-        if (!enabled) return;
+        if (!enabled) {
+            if (!featureDisabledLogged) {
+                log.warn("[MomentumTrailing] Disabled: set momentum.trailing.enabled=true to begin state tracking. No SL-LIMIT orders can be submitted.");
+                featureDisabledLogged = true;
+            }
+            return;
+        }
+        featureDisabledLogged = false;
         LocalTime now = LocalTime.now(ZONE);
         LocalTime entryCutoff = parseTime(entryCutoffText, LocalTime.of(14, 55));
         LocalTime eodCutoff = parseTime(eodCutoffText, LocalTime.of(15, 0));
@@ -383,10 +391,8 @@ public class MomentumTrailingExitService {
         }
 
         if (!liveEnabled) {
-            if (state.isEodExitRequested()) {
-                alert(position, "EOD_EXIT_NOT_SENT_LIVE_DISABLED",
-                        "Shadow mode only: no trailing order was sent. Legacy fixed-target/EOD management remains responsible for this position.");
-            }
+            alert(position, "TRAILING_SHADOW_MODE_ONLY",
+                    "Trailing state is being tracked, but momentum.trailing.live-enabled=false. No broker SL-LIMIT order will be sent; the existing fixed-target/EOD path remains responsible for this position.");
             return;
         }
 
