@@ -9,6 +9,7 @@ import com.satyam.trading2.domain.service.PositionManager;
 import com.satyam.trading2.infrastructure.messaging.BroadcastService;
 import com.satyam.trading2.risk.RiskManager;
 import com.satyam.trading2.scheduler.MarginFetchScheduler;
+import com.satyam.trading2.service.MomentumTrailingExitService;
 import com.satyam.trading2.service.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,6 +58,9 @@ public class DashboardController {
 
     @Autowired
     private MarginFetchScheduler marginFetchScheduler;
+
+    @Autowired
+    private MomentumTrailingExitService momentumTrailingExitService;
 
     @Value("${trading.paper.mode:false}")
     private boolean paperMode;
@@ -126,6 +130,27 @@ public class DashboardController {
         response.put("status", "success");
         response.put("message", "All reserved capital cleared (strategy + symbol)");
         response.put("timestamp", System.currentTimeMillis());
+        return ResponseEntity.ok(response);
+    }
+
+    @GetMapping("/api/momentum/trailing/status")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getMomentumTrailingStatus() {
+        Map<String, Object> response = new HashMap<>();
+        response.put("enabled", momentumTrailingExitService.isEnabled());
+        response.put("liveEnabled", Boolean.parseBoolean(System.getProperty("momentum.trailing.live-enabled", "false")));
+        return ResponseEntity.ok(response);
+    }
+
+    @PostMapping("/api/momentum/trailing/toggle")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> toggleMomentumTrailing(@RequestParam boolean enabled) {
+        boolean applied = momentumTrailingExitService.setEnabled(enabled);
+        Map<String, Object> response = new HashMap<>();
+        response.put("success", true);
+        response.put("enabled", applied);
+        response.put("message", "momentum.trailing.enabled " + (applied ? "enabled" : "disabled")
+                + " for this application session");
         return ResponseEntity.ok(response);
     }
 
