@@ -16,11 +16,11 @@ This policy applies only to Kite `Dip-Accumulator-Momentum` INTRADAY positions w
 
 ## Configuration
 
-All controls are deliberately disabled by default:
+The repository defaults enable Kite momentum trailing and live order placement. The dashboard runtime switch can disable tracking; an existing runtime settings file takes precedence over the repository default. Do not deploy this default to a live account until the Kite SL-LIMIT workflow, charges, cancel/replace gap, partial fills, and EOD behavior have been verified.
 
 ```properties
-momentum.trailing.enabled=false
-momentum.trailing.live-enabled=false
+momentum.trailing.enabled=true
+momentum.trailing.live-enabled=true
 momentum.trailing.entry-cutoff=14:55
 momentum.trailing.eod-cutoff=15:00
 momentum.trailing.mis-squareoff-deadline=15:20
@@ -32,9 +32,9 @@ momentum.trailing.ltp-stale-ms=5000
 momentum.trailing.state-file=/home/ec2-user/momentum_trailing_state.json
 ```
 
-To collect trailing state without placing broker orders, set `momentum.trailing.enabled=true` and keep `momentum.trailing.live-enabled=false`. In this shadow mode, existing fixed-target and legacy EOD handling remain active; the new service only records the trailing state.
+For shadow-only operation, explicitly set `momentum.trailing.live-enabled=false`. In this shadow mode, existing fixed-target and legacy EOD handling remain active; the new service only records the trailing state.
 
-Live order placement requires both flags to be explicitly enabled and a Kite-specific estimated all-in round-trip cost percentage, for example:
+Live order placement is enabled by default in this branch when both flags are true and a Kite-specific estimated all-in round-trip cost percentage is configured, for example:
 
 ```properties
 momentum.trailing.round-trip-cost-percent.KITE=<configured-estimate>
@@ -46,8 +46,8 @@ The percentage is an estimate used to calculate the break-even floor; it is not 
 
 - This implementation routes native SELL SL-LIMIT orders through Kite only. IND Money and Shoonya positions are excluded from this trailing manager and retain their existing exit paths.
 - Kite's live trigger/limit behaviour still requires broker-account verification.
-- The current market-data path stores LTP but not best-bid depth. The triggered/EOD limit repricer currently uses LTP as a quote proxy, not the actual best bid. This is one reason live order placement remains disabled by default.
-- Stop amendments currently use broker-confirmed cancel-and-replace rather than native order modification. This creates a protection gap during replacement; do not enable live trading until this behaviour is accepted and broker-specific modification support is verified.
+- The current market-data path stores LTP but not best-bid depth. The triggered/EOD limit repricer currently uses LTP as a quote proxy, not the actual best bid. This is one reason live order placement requires controlled verification before deployment.
+- Stop amendments currently use broker-confirmed cancel-and-replace rather than native order modification. This creates a protection gap during replacement; do not run live trading until this behaviour is accepted and broker-specific modification support is verified.
 - If LTP becomes stale while a stop is active, the service pauses trailing and checks broker order status before resuming. Ambiguous terminal states remain blocked for manual reconciliation.
 - Live target suppression also requires a writable trailing-state directory; otherwise the existing fixed-target path remains active.
 - Tick-size rounding is applied before submission. If a valid SELL SL-LIMIT cannot be formed with the limit at/above the configured break-even floor, the service refuses the order and alerts.
