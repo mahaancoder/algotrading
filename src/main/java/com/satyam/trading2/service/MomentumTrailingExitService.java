@@ -16,10 +16,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
-import org.springframework.core.env.ConfigurableEnvironment;
-import org.springframework.core.env.MapPropertySource;
-import org.springframework.core.env.PropertySource;
-import java.util.HashMap;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -65,25 +61,6 @@ public class MomentumTrailingExitService {
 
     @Value("${momentum.trailing.enabled:false}")
     private boolean enabled;
-
-    /** Runtime dashboard control; the override lasts until this application restarts. */
-    public synchronized boolean setEnabled(boolean value) {
-        this.enabled = value;
-        if (environment instanceof ConfigurableEnvironment) {
-            ConfigurableEnvironment configurable = (ConfigurableEnvironment) environment;
-            String sourceName = "momentumTrailingDashboardOverride";
-            PropertySource<?> existing = configurable.getPropertySources().get(sourceName);
-            if (existing instanceof MapPropertySource) {
-                ((MapPropertySource) existing).getSource().put("momentum.trailing.enabled", value);
-            } else {
-                Map<String, Object> override = new HashMap<>();
-                override.put("momentum.trailing.enabled", value);
-                configurable.getPropertySources().addFirst(new MapPropertySource(sourceName, override));
-            }
-        }
-        log.warn("[MomentumTrailing] Runtime feature switch set to {}", value);
-        return this.enabled;
-    }
 
     public boolean isEnabled() {
         return enabled;
