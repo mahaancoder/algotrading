@@ -118,9 +118,21 @@ public class OrderServiceV2 {
     }
 
     private String placeOrderInternal(String symbol, String side, String type, int qty, double price, double trigger, String product, String strategy) {
-             OrderRequest orderRequest =  orderSanitizer.sanitize(OrderRequest.builder().symbol(symbol).side(TradeSide.valueOf(side)).orderType(type).quantity(qty).price(price).triggerPrice(trigger).product(product).strategy(strategy).build());
-             price = orderRequest.getPrice();
         try {
+            OrderRequest orderRequest = orderSanitizer.sanitize(OrderRequest.builder()
+                    .symbol(symbol).side(TradeSide.valueOf(side)).orderType(type)
+                    .quantity(qty).price(price).triggerPrice(trigger).product(product)
+                    .strategy(strategy).build());
+            // Submit every sanitized field, including trigger price. Previously only
+            // the limit price was copied back, leaving the SL trigger unsanitized.
+            symbol = orderRequest.getSymbol();
+            side = orderRequest.getSide().name();
+            type = orderRequest.getOrderType();
+            qty = orderRequest.getQuantity();
+            price = orderRequest.getPrice();
+            trigger = orderRequest.getTriggerPrice() != null ? orderRequest.getTriggerPrice() : 0;
+            product = orderRequest.getProduct();
+
             // 🚦 Rate limiting - wait if necessary to respect 10 req/sec limit
             rateLimiter.acquire("placeOrder");
 

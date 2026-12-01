@@ -20,6 +20,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -57,11 +60,67 @@ public class MomentumTrailingExitService {
     private final Map<String, Long> buyCancelAlertAt = new ConcurrentHashMap<>();
     private final Map<String, Long> alertFallbackAt = new ConcurrentHashMap<>();
     private volatile boolean stateStoreUnavailableLogged;
+    private volatile boolean featureDisabledLogged;
 
-    @Value("${momentum.trailing.enabled:false}")
+    @Value("${momentum.trailing.enabled:true}")
     private boolean enabled;
 
-    @Value("${momentum.trailing.live-enabled:false}")
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+
+    @Value("${momentum.trailing.runtime-config-file:/home/ec2-user/momentum_trailing_runtime.json}")
+    private String runtimeConfigFile;
+
+    @javax.annotation.PostConstruct
+    public void loadRuntimeSetting() {
+        Path path = Path.of(runtimeConfigFile);
+        if (!Files.exists(path)) return;
+        try {
+            com.fasterxml.jackson.databind.JsonNode node =
+                    new com.fasterxml.jackson.databind.ObjectMapper().readTree(path.toFile());
+            if (node != null && node.has("enabled") && node.get("enabled").isBoolean()) {
+                enabled = node.get("enabled").asBoolean();
+            }
+        } catch (Exception e) {
+            enabled = false;
+            log.error("[MomentumTrailing] Runtime setting unreadable; feature forced OFF: {}", path, e);
+        }
+    }
+
+    public synchronized boolean setEnabled(boolean value) {
+        Path target = Path.of(runtimeConfigFile).toAbsolutePath();
+        Path parent = target.getParent();
+        Path temp = null;
+        try {
+            if (parent != null) Files.createDirectories(parent);
+            temp = Files.createTempFile(parent, target.getFileName().toString(), ".tmp");
+            new com.fasterxml.jackson.databind.ObjectMapper().writeValue(temp.toFile(),
+                    java.util.Collections.singletonMap("enabled", value));
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            enabled = value;
+            featureDisabledLogged = false;
+            return enabled;
+        } catch (Exception e) {
+            if (temp != null) try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+            throw new IllegalStateException("Could not persist trailing setting; current setting was not changed", e);
+        }
+    }
+
+    public String getDisableBehavior() {
+        return "Existing broker SL-LIMIT orders remain active; no new trailing updates are sent.";
+    }
+
+    public boolean isLiveEnabled() {
+        return liveEnabled;
+    }
+
+    @Value("${momentum.trailing.live-enabled:true}")
     private boolean liveEnabled;
 
     @Value("${momentum.trailing.entry-cutoff:14:55}")
@@ -90,12 +149,14 @@ public class MomentumTrailingExitService {
      * strategy state; broker REST operations are performed by the scheduled worker.
      */
     public void onPriceTick(String symbol, double ltp) {
+        // This trailing SL-LIMIT implementation is intentionally Kite-only.
         if (!enabled || symbol == null || !Double.isFinite(ltp) || ltp <= 0) return;
         if (!MomentumTrailingPolicy.isStateStoreWritable(environment)) return;
         for (Position position : positionManager.getPositionsForSymbol(symbol).values()) {
             try {
                 if (position == null || !position.isOpen()
-                        || position.getPositionType() != Position.PositionType.INTRADAY) continue;
+                        || position.getPositionType() != Position.PositionType.INTRADAY
+                        || !brokerOrderRouter.isKite(position)) continue;
                 synchronized (SellLifecycleLockRegistry.lockFor(position)) {
                     stateRepository.restoreBuyOrderIds(position, LocalDate.now(ZONE).toString());
                 }
@@ -127,7 +188,14 @@ public class MomentumTrailingExitService {
 
     @Scheduled(fixedDelayString = "${momentum.trailing.poll-ms:1000}")
     public void manageMomentumPositions() {
-        if (!enabled) return;
+        if (!enabled) {
+            if (!featureDisabledLogged) {
+                log.warn("[MomentumTrailing] Disabled: set momentum.trailing.enabled=true to begin state tracking. No SL-LIMIT orders can be submitted.");
+                featureDisabledLogged = true;
+            }
+            return;
+        }
+        featureDisabledLogged = false;
         LocalTime now = LocalTime.now(ZONE);
         LocalTime entryCutoff = parseTime(entryCutoffText, LocalTime.of(14, 55));
         LocalTime eodCutoff = parseTime(eodCutoffText, LocalTime.of(15, 0));
@@ -147,7 +215,8 @@ public class MomentumTrailingExitService {
         List<Position> positions = positionManager.getAllOpenPositions();
         for (Position position : positions) {
             if (position == null || !position.isOpen()
-                    || position.getPositionType() != Position.PositionType.INTRADAY) continue;
+                    || position.getPositionType() != Position.PositionType.INTRADAY
+                    || !brokerOrderRouter.isKite(position)) continue;
             synchronized (SellLifecycleLockRegistry.lockFor(position)) {
                 stateRepository.restoreBuyOrderIds(position, LocalDate.now(ZONE).toString());
             }
@@ -294,8 +363,12 @@ public class MomentumTrailingExitService {
         if (liveEnabled && !MomentumTrailingPolicy.isLivePolicyReady(
                 position, pendingOrderRepository, environment,
                 brokerOrderRouter.supportsSellStopLossLimit(position))) {
+            String reason = MomentumTrailingPolicy.livePolicyBlockReason(
+                    position, pendingOrderRepository, environment,
+                    brokerOrderRouter.supportsSellStopLossLimit(position));
             alert(position, "TRAILING_LIVE_POLICY_NOT_READY",
-                    "Live trailing prerequisites are incomplete (broker SL-LIMIT capability, completed momentum BUY ledger, instrument tick size or broker-specific round-trip cost). Legacy fixed-target/EOD management remains active.");
+                    "Kite trailing is not taking exit ownership: " + reason
+                            + ". Legacy fixed-target/EOD management remains active.");
             return;
         }
 
@@ -348,10 +421,8 @@ public class MomentumTrailingExitService {
         }
 
         if (!liveEnabled) {
-            if (state.isEodExitRequested()) {
-                alert(position, "EOD_EXIT_NOT_SENT_LIVE_DISABLED",
-                        "Shadow mode only: no trailing order was sent. Legacy fixed-target/EOD management remains responsible for this position.");
-            }
+            alert(position, "TRAILING_SHADOW_MODE_ONLY",
+                    "Trailing state is being tracked, but momentum.trailing.live-enabled=false. No broker SL-LIMIT order will be sent; the existing fixed-target/EOD path remains responsible for this position.");
             return;
         }
 
@@ -512,7 +583,13 @@ public class MomentumTrailingExitService {
         ExitConfig config = exitConfig(LocalTime.now(ZONE));
         double activation = average * (1.0 + config.activationPercent / 100.0);
         if (!state.isActivated()) {
-            if (ltp < activation) return;
+            if (ltp < activation) {
+                alert(position, "WAITING_FOR_PRICE_RECOVERY",
+                        "No initial SL-LIMIT is submitted by design. Waiting for LTP ₹"
+                                + String.format("%.2f", activation)
+                                + " (activation threshold) before initializing trailing protection.");
+                return;
+            }
             state.setActivated(true);
             state.setPhase("ACTIVE");
             state.setActivationPrice(activation);

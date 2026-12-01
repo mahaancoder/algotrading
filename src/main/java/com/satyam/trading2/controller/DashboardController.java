@@ -8,6 +8,8 @@ import com.satyam.trading2.datamodel.Trade;
 import com.satyam.trading2.domain.service.PositionManager;
 import com.satyam.trading2.infrastructure.messaging.BroadcastService;
 import com.satyam.trading2.risk.RiskManager;
+import com.satyam.trading2.scheduler.MarginFetchScheduler;
+import com.satyam.trading2.service.MomentumTrailingExitService;
 import com.satyam.trading2.service.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,6 +55,12 @@ public class DashboardController {
 
     @Autowired
     private RiskManager riskManager;
+
+    @Autowired
+    private MarginFetchScheduler marginFetchScheduler;
+
+    @Autowired
+    private MomentumTrailingExitService momentumTrailingExitService;
 
     @Value("${trading.paper.mode:false}")
     private boolean paperMode;
@@ -123,6 +131,47 @@ public class DashboardController {
         response.put("message", "All reserved capital cleared (strategy + symbol)");
         response.put("timestamp", System.currentTimeMillis());
         return ResponseEntity.ok(response);
+    }
+
+    @GetMapping("/api/momentum/trailing/status")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getMomentumTrailingStatus() {
+        Map<String, Object> response = new HashMap<>();
+        response.put("enabled", momentumTrailingExitService.isEnabled());
+        response.put("liveEnabled", momentumTrailingExitService.isLiveEnabled());
+        response.put("broker", "KITE");
+        response.put("strategy", "Dip-Accumulator-Momentum");
+        response.put("disableBehavior", momentumTrailingExitService.getDisableBehavior());
+        return ResponseEntity.ok(response);
+    }
+
+    @PostMapping("/api/momentum/trailing/enabled")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> setMomentumTrailingEnabled(@RequestParam boolean enabled) {
+        Map<String, Object> response = new HashMap<>();
+        try {
+            boolean applied = momentumTrailingExitService.setEnabled(enabled);
+            response.put("success", true);
+            response.put("enabled", applied);
+            response.put("liveEnabled", momentumTrailingExitService.isLiveEnabled());
+            response.put("message", applied
+                    ? "Kite momentum trailing enabled. Live order placement still requires the configured live opt-in and all policy checks."
+                    : "Kite momentum trailing disabled. Existing broker SL-LIMIT orders are left active; no new trailing updates will be sent.");
+            return ResponseEntity.ok(response);
+        } catch (IllegalStateException e) {
+            response.put("success", false);
+            response.put("message", e.getMessage());
+            response.put("enabled", momentumTrailingExitService.isEnabled());
+            return ResponseEntity.status(500).body(response);
+        }
+    }
+
+    @PostMapping("/api/margins/refresh")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> refreshMargins() {
+        Map<String, Object> result = marginFetchScheduler.refreshNow();
+        return Boolean.TRUE.equals(result.get("success"))
+                ? ResponseEntity.ok(result) : ResponseEntity.status(503).body(result);
     }
 
     // ═══════════════════════════════════════════════════════════════════════

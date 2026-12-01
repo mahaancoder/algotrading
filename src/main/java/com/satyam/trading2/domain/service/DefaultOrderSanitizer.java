@@ -38,22 +38,42 @@ public class DefaultOrderSanitizer implements OrderSanitizer {
 
     private void sanitizePrice(OrderRequest request, Instrument instrument) {
         if (Objects.equals(request.getOrderType(), "MARKET")) return;
-        double tick = instrument.getTickSize();
-        double rawPrice = request.getPrice();
-        double finalPrice;
-        if (request.getSide() == TradeSide.BUY) {
-            finalPrice = Math.floor(rawPrice / tick) * tick;
-        } else {
-            finalPrice = Math.ceil(rawPrice / tick) * tick;
+        if (instrument == null || instrument.getTickSize() <= 0) {
+            throw new IllegalArgumentException("Missing valid instrument tick size for " + request.getSymbol());
         }
-        request.setPrice(finalPrice);
+        double tick = instrument.getTickSize();
+        if (request.getPrice() > 0) {
+            double rounded = request.getSide() == TradeSide.BUY
+                    ? Math.floor(request.getPrice() / tick) * tick
+                    : Math.ceil(request.getPrice() / tick) * tick;
+            request.setPrice(rounded);
+        }
+        // Kite validates SL trigger prices against the same instrument tick grid
+        // as the limit price. Keep the trigger direction intact for SELL SL orders.
+        if (request.getTriggerPrice() != null && request.getTriggerPrice() > 0) {
+            double roundedTrigger = Math.ceil(request.getTriggerPrice() / tick) * tick;
+            request.setTriggerPrice(roundedTrigger);
+        }
     }
 
     private void validateOrder(OrderRequest request) {
         if (request.getQuantity() <= 0) throw new IllegalArgumentException("Invalid quantity");
-        if (Objects.equals(request.getOrderType(), "LIMIT") && request.getPrice() <= 0) throw new IllegalArgumentException("Invalid price");
-//        if ((Objects.equals(request.getOrderType(), "SL") || Objects.equals(request.getOrderType(), "SL_M")) && request.getTriggerPrice() == null) {
-//            throw new IllegalArgumentException("Trigger price required");
-//        }
+        String type = request.getOrderType();
+        if (("LIMIT".equals(type) || "SL".equals(type) || "SL-M".equals(type))
+                && request.getPrice() <= 0 && !"SL-M".equals(type)) {
+            throw new IllegalArgumentException("Invalid limit price");
+        }
+        if (("SL".equals(type) || "SL-M".equals(type))
+                && (request.getTriggerPrice() == null || request.getTriggerPrice() <= 0)) {
+            throw new IllegalArgumentException("Valid trigger price required for " + type);
+        }
+        if ("SL".equals(type) && request.getSide() == TradeSide.SELL
+                && request.getPrice() >= request.getTriggerPrice()) {
+            throw new IllegalArgumentException("SELL SL-LIMIT price must be below its trigger price");
+        }
+        if ("SL".equals(type) && request.getSide() == TradeSide.BUY
+                && request.getPrice() <= request.getTriggerPrice()) {
+            throw new IllegalArgumentException("BUY SL-LIMIT price must be above its trigger price");
+        }
     }
 }

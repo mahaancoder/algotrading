@@ -236,9 +236,19 @@ public class OrderCompletionProcessor {
 //      4. TARGET ORDER MANAGEMENT
             boolean isHolding = position.getPositionType() == Position.PositionType.HOLDING;
 
-            if (com.satyam.trading2.service.MomentumTrailingPolicy.isLivePolicyReady(
+            boolean kiteMomentumTrailingReady = com.satyam.trading2.service.MomentumTrailingPolicy.isLivePolicyReady(
                     position, pendingOrderRepository, environment,
-                    brokerOrderRouter.supportsSellStopLossLimit(position), momentumTrailingStateRepository)) {
+                    brokerOrderRouter.supportsSellStopLossLimit(position), momentumTrailingStateRepository);
+            if (!kiteMomentumTrailingReady && brokerOrderRouter.isKite(position)
+                    && com.satyam.trading2.service.MomentumTrailingPolicy.isManagedStrategy(position.getStrategy())) {
+                String blockReason = com.satyam.trading2.service.MomentumTrailingPolicy.livePolicyBlockReason(
+                        position, pendingOrderRepository, environment,
+                        brokerOrderRouter.supportsSellStopLossLimit(position));
+                System.err.println("[OrderCompletionProcessor] Kite momentum trailing not taking exit ownership for "
+                        + pendingOrder.getSymbol() + ": " + blockReason
+                        + ". Existing fixed-target SELL path remains active.");
+            }
+            if (kiteMomentumTrailingReady) {
                 // Momentum positions use a broker-native trailing SL-LIMIT managed by
                 // MomentumTrailingExitService. Do not create the fixed target SELL.
                 // Any legacy target is retained unless its zero-fill cancellation is

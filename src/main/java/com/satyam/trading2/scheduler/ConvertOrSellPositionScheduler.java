@@ -79,8 +79,8 @@ public class ConvertOrSellPositionScheduler {
         List<Position> intradayPositions = new ArrayList<>();
         for (Position position : positionManager.getAllOpenPositions()) {
             if (position.getPositionType() == HOLDING) continue;
-            if (Boolean.parseBoolean(environment.getProperty("momentum.trailing.enabled", "false"))
-                    && Boolean.parseBoolean(environment.getProperty("momentum.trailing.live-enabled", "false"))
+            if (Boolean.parseBoolean(environment.getProperty("momentum.trailing.enabled", "true"))
+                    && Boolean.parseBoolean(environment.getProperty("momentum.trailing.live-enabled", "true"))
                     && com.satyam.trading2.service.MomentumTrailingPolicy.isManagedStrategy(position.getStrategy())
                     && com.satyam.trading2.service.MomentumTrailingPolicy.hasUnresolvedMomentumBuy(position, pendingOrderRepository)) {
                 System.err.println("[EOD Scheduler] Blocking " + position.getSymbol()
