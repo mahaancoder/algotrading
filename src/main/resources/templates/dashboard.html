@@ -275,7 +275,11 @@
 </div>
 
 <div class="card">
-    <h3>Broker Funds &amp; Usage</h3>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <h3 style="margin-bottom:0;">Broker Funds &amp; Usage</h3>
+        <button id="refreshMarginsBtn" class="reserved-btn secondary" onclick="forceRefreshMargins()">↻ Refresh Margins</button>
+    </div>
+    <div id="marginRefreshStatus" class="small" style="margin-bottom:8px;"></div>
     <div class="broker-pnl-grid" id="brokerFundsCards"></div>
 </div>
 
@@ -668,6 +672,24 @@
     // ─────────────────────────────────────────────────────────────────────
     // Render: Broker Funds & Usage cards (available margin, holdings, intraday)
     // ─────────────────────────────────────────────────────────────────────
+    async function forceRefreshMargins(){
+        const btn=document.getElementById('refreshMarginsBtn');
+        const status=document.getElementById('marginRefreshStatus');
+        if(btn) btn.disabled=true;
+        if(status) status.textContent='Refreshing broker margins…';
+        try {
+            const response=await fetch('/api/margins/refresh',{method:'POST',headers:{'Content-Type':'application/json'}});
+            const data=await response.json();
+            if(!response.ok) throw new Error(data.message || 'Margin refresh failed');
+            if(status) status.textContent=(data.message || 'Margin refresh completed')+' • '+new Date(data.timestamp).toLocaleTimeString();
+            // Refresh the dashboard snapshot so cards show the same cache used by risk budgets.
+            if(typeof fetchSnapshot==='function') fetchSnapshot();
+            else window.location.reload();
+        } catch(e) {
+            if(status) status.textContent='Margin refresh failed: '+e.message;
+        } finally { if(btn) btn.disabled=false; }
+    }
+
     function renderBrokerFundsCards(brokers){
         let html='';
         if(!brokers) return;
