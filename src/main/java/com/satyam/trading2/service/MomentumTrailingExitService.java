@@ -20,6 +20,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -64,6 +67,53 @@ public class MomentumTrailingExitService {
 
     public boolean isEnabled() {
         return enabled;
+    }
+
+
+    @Value("${momentum.trailing.runtime-config-file:/home/ec2-user/momentum_trailing_runtime.json}")
+    private String runtimeConfigFile;
+
+    @javax.annotation.PostConstruct
+    public void loadRuntimeSetting() {
+        Path path = Path.of(runtimeConfigFile);
+        if (!Files.exists(path)) return;
+        try {
+            com.fasterxml.jackson.databind.JsonNode node =
+                    new com.fasterxml.jackson.databind.ObjectMapper().readTree(path.toFile());
+            if (node != null && node.has("enabled") && node.get("enabled").isBoolean()) {
+                enabled = node.get("enabled").asBoolean();
+            }
+        } catch (Exception e) {
+            enabled = false;
+            log.error("[MomentumTrailing] Runtime setting unreadable; feature forced OFF: {}", path, e);
+        }
+    }
+
+    public synchronized boolean setEnabled(boolean value) {
+        Path target = Path.of(runtimeConfigFile).toAbsolutePath();
+        Path parent = target.getParent();
+        Path temp = null;
+        try {
+            if (parent != null) Files.createDirectories(parent);
+            temp = Files.createTempFile(parent, target.getFileName().toString(), ".tmp");
+            new com.fasterxml.jackson.databind.ObjectMapper().writeValue(temp.toFile(),
+                    java.util.Collections.singletonMap("enabled", value));
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            enabled = value;
+            featureDisabledLogged = false;
+            return enabled;
+        } catch (Exception e) {
+            if (temp != null) try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+            throw new IllegalStateException("Could not persist trailing setting; current setting was not changed", e);
+        }
+    }
+
+    public String getDisableBehavior() {
+        return "Existing broker SL-LIMIT orders remain active; no new trailing updates are sent.";
     }
 
     public boolean isLiveEnabled() {
