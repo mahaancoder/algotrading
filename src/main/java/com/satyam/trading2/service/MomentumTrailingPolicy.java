@@ -116,40 +116,64 @@ public final class MomentumTrailingPolicy {
 
     public static boolean isLivePolicyReady(Position position, PendingOrderRepository orders,
                                             Environment environment, boolean brokerSupportsStopLimit) {
-        if (position == null || environment == null || !brokerSupportsStopLimit
-                || !position.isOpen() || position.getAveragePrice() <= 0 || position.getTotalQuantity() <= 0
-                || position.getPositionType() != Position.PositionType.INTRADAY
-                || !Boolean.parseBoolean(environment.getProperty("momentum.trailing.enabled", "false"))
-                || !Boolean.parseBoolean(environment.getProperty("momentum.trailing.live-enabled", "false"))
-                || !isManagedPosition(position, orders)) {
-            return false;
-        }
+        return livePolicyBlockReason(position, orders, environment, brokerSupportsStopLimit) == null;
+    }
+
+    /**
+     * Returns an actionable reason why Kite momentum trailing cannot own this position.
+     * Null means all static and runtime prerequisites are satisfied.
+     */
+    public static String livePolicyBlockReason(Position position, PendingOrderRepository orders,
+                                               Environment environment, boolean brokerSupportsStopLimit) {
+        if (position == null) return "position is null";
+        if (environment == null) return "Spring environment is unavailable";
         String broker = position.getBroker() != null ? position.getBroker().trim().toUpperCase(Locale.ROOT)
                 : position.getExecutionRoute() != null ? position.getExecutionRoute().name() : "KITE";
-        String configuredCost = environment.getProperty("momentum.trailing.round-trip-cost-percent." + broker);
-        if (configuredCost == null || configuredCost.trim().isEmpty()) return false;
-        try {
-            double cost = Double.parseDouble(configuredCost.trim());
-            if (!Double.isFinite(cost) || cost < 0 || cost > 5) return false;
-        } catch (NumberFormatException e) {
-            return false;
+        if (!"KITE".equals(broker)) return "native SL-LIMIT is enabled only for KITE";
+        if (!brokerSupportsStopLimit) return "Kite broker adapter does not advertise SELL SL-LIMIT support";
+        if (!position.isOpen()) return "position is not open";
+        if (position.getAveragePrice() <= 0) return "average BUY price is missing or invalid";
+        if (position.getTotalQuantity() <= 0) return "open position quantity is zero";
+        if (position.getPositionType() != Position.PositionType.INTRADAY) return "position is not MIS/INTRADAY";
+        if (!Boolean.parseBoolean(environment.getProperty("momentum.trailing.enabled", "false"))) {
+            return "momentum.trailing.enabled=false";
         }
-        if (position.getSymbol() == null) return false;
+        if (!Boolean.parseBoolean(environment.getProperty("momentum.trailing.live-enabled", "false"))) {
+            return "momentum.trailing.live-enabled=false (shadow mode only)";
+        }
+        if (!isManagedPosition(position, orders)) return "BUY order attribution is incomplete or does not match Dip-Accumulator-Momentum";
+        String configuredCost = environment.getProperty("momentum.trailing.round-trip-cost-percent.KITE");
+        if (configuredCost == null || configuredCost.trim().isEmpty()) {
+            return "momentum.trailing.round-trip-cost-percent.KITE is missing";
+        }
+        double cost;
+        try {
+            cost = Double.parseDouble(configuredCost.trim());
+            if (!Double.isFinite(cost) || cost < 0 || cost > 5) {
+                return "Kite round-trip cost must be a finite percentage between 0 and 5";
+            }
+        } catch (NumberFormatException e) {
+            return "Kite round-trip cost is not numeric";
+        }
+        if (position.getSymbol() == null || position.getSymbol().trim().isEmpty()) return "symbol is missing";
         com.satyam.trading2.datamodel.Instrument instrument =
                 Nifty500Stocks.Nifty500SymbolToInstrument.get(position.getSymbol().toUpperCase(Locale.ROOT));
-        if (instrument == null || instrument.getTickSize() <= 0) return false;
+        if (instrument == null) return "instrument is missing from Nifty500SymbolToInstrument";
+        if (instrument.getTickSize() <= 0) return "instrument tick size is missing or invalid";
 
-        // The initial SL-LIMIT must itself be placeable at/above the configured
-        // net break-even floor. Otherwise keep the legacy target path active.
         double average = position.getAveragePrice();
         double tick = instrument.getTickSize();
-        double breakEven = average * (1.0 + Double.parseDouble(configuredCost.trim()) / 100.0);
+        double breakEven = average * (1.0 + cost / 100.0);
         double trigger = ceilToTick(average * 1.005, tick);
         double limit = ceilToTick(trigger * (1.0 - 0.0005), tick);
         if (limit >= trigger) limit = trigger - tick;
-        if (limit + 1.0e-9 < breakEven) return false;
-
-        return isStateStoreWritable(environment);
+        if (limit + 1.0e-9 < breakEven) {
+            return "initial SL-LIMIT cannot be placed at/above estimated net break-even after tick rounding";
+        }
+        if (!isStateStoreWritable(environment)) {
+            return "trailing state file/directory is not writable";
+        }
+        return null;
     }
 
     public static boolean isStateStoreWritable(Environment environment) {
