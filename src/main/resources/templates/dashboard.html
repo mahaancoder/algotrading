@@ -290,7 +290,7 @@
             <div class="small">Controls momentum.trailing.enabled only. Live order placement still requires momentum.trailing.live-enabled and broker prerequisites.</div>
             <div id="momentumTrailingToggleStatus" class="small" style="margin-top:6px;">Loading status…</div>
         </div>
-        <button id="momentumTrailingToggleBtn" class="reserved-btn secondary" onclick="toggleMomentumTrailingFeature()">Loading…</button>
+        <span id="momentumTrailingToggleStatus" class="small">Loading status…</span>
     </div>
 </div>
 
@@ -687,31 +687,11 @@
         try {
             const response=await fetch('/api/momentum/trailing/status');
             const data=await response.json();
-            updateMomentumTrailingFeatureUI(!!data.enabled, !!data.liveEnabled);
+            const status=document.getElementById('momentumTrailingToggleStatus');
+            if(status) status.textContent='Feature: '+(data.enabled?'ENABLED':'DISABLED')+' • Live order permission: '+(data.liveEnabled?'ENABLED':'DISABLED');
         } catch(e) {
             document.getElementById('momentumTrailingToggleStatus').textContent='Unable to load trailing feature status';
         }
-    }
-    function updateMomentumTrailingFeatureUI(enabled, liveEnabled){
-        const btn=document.getElementById('momentumTrailingToggleBtn');
-        const status=document.getElementById('momentumTrailingToggleStatus');
-        if(btn){btn.disabled=false;btn.textContent=enabled?'Disable feature':'Enable feature';btn.className=enabled?'reserved-btn danger':'reserved-btn secondary';}
-        if(status) status.textContent='Feature: '+(enabled?'ENABLED':'DISABLED')+' • Live order permission: '+(liveEnabled?'ENABLED':'DISABLED');
-    }
-    async function toggleMomentumTrailingFeature(){
-        const btn=document.getElementById('momentumTrailingToggleBtn');
-        if(btn) btn.disabled=true;
-        try {
-            const status=await fetch('/api/momentum/trailing/status').then(r=>r.json());
-            const next=!status.enabled;
-            const response=await fetch('/api/momentum/trailing/toggle?enabled='+next,{method:'POST',headers:{'Content-Type':'application/json'}});
-            const data=await response.json();
-            if(!response.ok) throw new Error(data.message||'Toggle failed');
-            updateMomentumTrailingFeatureUI(!!data.enabled,!!status.liveEnabled);
-        } catch(e) {
-            const status=document.getElementById('momentumTrailingToggleStatus');
-            if(status) status.textContent='Toggle failed: '+e.message;
-        } finally {if(btn) btn.disabled=false;}
     }
     loadMomentumTrailingFeatureStatus();
 
