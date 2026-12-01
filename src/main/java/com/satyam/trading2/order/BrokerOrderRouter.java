@@ -374,15 +374,9 @@ public class BrokerOrderRouter {
 
     /** True only when the owning broker adapter explicitly supports SELL SL-LIMIT. */
     public boolean supportsSellStopLossLimit(Position position) {
-        if (position == null) return false;
-        String brokerName = position.getBroker();
-        if (brokerName != null) {
-            String normalized = brokerName.trim().toUpperCase(java.util.Locale.ROOT);
-            if (!"KITE".equals(normalized) && !"SHOONYA".equals(normalized)) {
-                return false;
-            }
-        }
-        Broker broker = brokerRouter.getBroker(routeOf(position));
+        // This trailing protection is intentionally enabled for Kite only.
+        if (position == null || !isKite(position)) return false;
+        Broker broker = brokerRouter.getBroker(ExecutionRoute.KITE);
         return broker != null && broker.supportsSellStopLossLimit();
     }
 
@@ -397,6 +391,10 @@ public class BrokerOrderRouter {
                 || !Double.isFinite(triggerPrice) || !Double.isFinite(limitPrice)
                 || triggerPrice <= limitPrice || limitPrice <= 0) {
             System.err.println("[BrokerOrderRouter] Refusing invalid SELL SL-LIMIT request for " + symbol);
+            return null;
+        }
+        if (!isKite(position)) {
+            System.err.println("[BrokerOrderRouter] Refusing non-Kite trailing SL-LIMIT request for " + symbol);
             return null;
         }
         synchronized (SellLifecycleLockRegistry.lockFor(position)) {
