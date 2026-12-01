@@ -530,7 +530,13 @@ public class MomentumTrailingExitService {
         ExitConfig config = exitConfig(LocalTime.now(ZONE));
         double activation = average * (1.0 + config.activationPercent / 100.0);
         if (!state.isActivated()) {
-            if (ltp < activation) return;
+            if (ltp < activation) {
+                alert(position, "WAITING_FOR_PRICE_RECOVERY",
+                        "No initial SL-LIMIT is submitted by design. Waiting for LTP ₹"
+                                + String.format("%.2f", activation)
+                                + " (activation threshold) before initializing trailing protection.");
+                return;
+            }
             state.setActivated(true);
             state.setPhase("ACTIVE");
             state.setActivationPrice(activation);
