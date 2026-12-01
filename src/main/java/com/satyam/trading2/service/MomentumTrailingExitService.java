@@ -61,6 +61,18 @@ public class MomentumTrailingExitService {
     @Value("${momentum.trailing.enabled:false}")
     private boolean enabled;
 
+    /** Runtime dashboard control; the override lasts until this application restarts. */
+    public synchronized boolean setEnabled(boolean value) {
+        this.enabled = value;
+        System.setProperty("momentum.trailing.enabled", Boolean.toString(value));
+        log.warn("[MomentumTrailing] Runtime feature switch set to {}", value);
+        return this.enabled;
+    }
+
+    public boolean isEnabled() {
+        return enabled;
+    }
+
     @Value("${momentum.trailing.live-enabled:false}")
     private boolean liveEnabled;
 
