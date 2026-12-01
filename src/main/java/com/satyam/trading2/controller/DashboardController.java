@@ -138,7 +138,7 @@ public class DashboardController {
     public ResponseEntity<Map<String, Object>> getMomentumTrailingStatus() {
         Map<String, Object> response = new HashMap<>();
         response.put("enabled", momentumTrailingExitService.isEnabled());
-        response.put("liveEnabled", Boolean.parseBoolean(System.getProperty("momentum.trailing.live-enabled", "false")));
+        response.put("liveEnabled", momentumTrailingExitService.isLiveEnabled());
         return ResponseEntity.ok(response);
     }
 
