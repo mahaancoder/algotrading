@@ -313,8 +313,12 @@ public class MomentumTrailingExitService {
         if (liveEnabled && !MomentumTrailingPolicy.isLivePolicyReady(
                 position, pendingOrderRepository, environment,
                 brokerOrderRouter.supportsSellStopLossLimit(position))) {
+            String reason = MomentumTrailingPolicy.livePolicyBlockReason(
+                    position, pendingOrderRepository, environment,
+                    brokerOrderRouter.supportsSellStopLossLimit(position));
             alert(position, "TRAILING_LIVE_POLICY_NOT_READY",
-                    "Live trailing prerequisites are incomplete (broker SL-LIMIT capability, completed momentum BUY ledger, instrument tick size or broker-specific round-trip cost). Legacy fixed-target/EOD management remains active.");
+                    "Kite trailing is not taking exit ownership: " + reason
+                            + ". Legacy fixed-target/EOD management remains active.");
             return;
         }
 
