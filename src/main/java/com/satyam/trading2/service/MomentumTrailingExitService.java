@@ -121,12 +121,15 @@ public class MomentumTrailingExitService {
      * strategy state; broker REST operations are performed by the scheduled worker.
      */
     public void onPriceTick(String symbol, double ltp) {
+        // This trailing SL-LIMIT implementation is intentionally Kite-only.
+        if (!enabled) return;
         if (!enabled || symbol == null || !Double.isFinite(ltp) || ltp <= 0) return;
         if (!MomentumTrailingPolicy.isStateStoreWritable(environment)) return;
         for (Position position : positionManager.getPositionsForSymbol(symbol).values()) {
             try {
                 if (position == null || !position.isOpen()
-                        || position.getPositionType() != Position.PositionType.INTRADAY) continue;
+                        || position.getPositionType() != Position.PositionType.INTRADAY
+                        || !brokerOrderRouter.isKite(position)) continue;
                 synchronized (SellLifecycleLockRegistry.lockFor(position)) {
                     stateRepository.restoreBuyOrderIds(position, LocalDate.now(ZONE).toString());
                 }
@@ -178,7 +181,8 @@ public class MomentumTrailingExitService {
         List<Position> positions = positionManager.getAllOpenPositions();
         for (Position position : positions) {
             if (position == null || !position.isOpen()
-                    || position.getPositionType() != Position.PositionType.INTRADAY) continue;
+                    || position.getPositionType() != Position.PositionType.INTRADAY
+                    || !brokerOrderRouter.isKite(position)) continue;
             synchronized (SellLifecycleLockRegistry.lockFor(position)) {
                 stateRepository.restoreBuyOrderIds(position, LocalDate.now(ZONE).toString());
             }
