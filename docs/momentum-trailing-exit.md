@@ -1,6 +1,6 @@
 # Momentum trailing exit (feature-flagged)
 
-This policy applies only to `Dip-Accumulator-Momentum` INTRADAY positions whose every recorded BUY order ID resolves to a momentum BUY for the same broker and symbol in the pending-order ledger. Before any protective or EOD SELL is submitted, all momentum BUYs for that broker/symbol must be terminal and their cumulative fills reconciled. Unattributed/manual positions and momentum HOLDING positions retain their existing fixed-target behaviour. Other strategies are unchanged.
+This policy applies only to Kite `Dip-Accumulator-Momentum` INTRADAY positions whose every recorded BUY order ID resolves to a momentum BUY for the same broker and symbol in the pending-order ledger. Before any protective or EOD SELL is submitted, all momentum BUYs for that broker/symbol must be terminal and their cumulative fills reconciled. Unattributed/manual positions and momentum HOLDING positions retain their existing fixed-target behaviour. Other strategies are unchanged.
 
 ## Strategy parameters
 
@@ -34,19 +34,18 @@ momentum.trailing.state-file=/home/ec2-user/momentum_trailing_state.json
 
 To collect trailing state without placing broker orders, set `momentum.trailing.enabled=true` and keep `momentum.trailing.live-enabled=false`. In this shadow mode, existing fixed-target and legacy EOD handling remain active; the new service only records the trailing state.
 
-Live order placement requires both flags to be explicitly enabled and a broker-specific estimated all-in round-trip cost percentage, for example:
+Live order placement requires both flags to be explicitly enabled and a Kite-specific estimated all-in round-trip cost percentage, for example:
 
 ```properties
 momentum.trailing.round-trip-cost-percent.KITE=<configured-estimate>
-momentum.trailing.round-trip-cost-percent.SHOONYA=<configured-estimate>
 ```
 
 The percentage is an estimate used to calculate the break-even floor; it is not a broker-generated exact charges quote. Do not enable live trading until it is calibrated against actual contract notes/charges. Set the MIS square-off deadline per broker; the 15:20 fallback is not a verified universal broker deadline.
 
 ## Broker and market-data limitations
 
-- Kite and Shoonya adapters declare SELL SL-LIMIT support. Their live trigger/limit behaviour still requires broker-account verification.
-- INDstocks currently does not send a trigger-price field in its place-order payload, so the adapter explicitly does not advertise SELL SL-LIMIT support. When trailing live mode is enabled, INDstocks positions retain the legacy fixed-target and EOD management; the new trailing exit policy is not activated for that broker.
+- This implementation routes native SELL SL-LIMIT orders through Kite only. IND Money and Shoonya positions are excluded from this trailing manager and retain their existing exit paths.
+- Kite's live trigger/limit behaviour still requires broker-account verification.
 - The current market-data path stores LTP but not best-bid depth. The triggered/EOD limit repricer currently uses LTP as a quote proxy, not the actual best bid. This is one reason live order placement remains disabled by default.
 - Stop amendments currently use broker-confirmed cancel-and-replace rather than native order modification. This creates a protection gap during replacement; do not enable live trading until this behaviour is accepted and broker-specific modification support is verified.
 - If LTP becomes stale while a stop is active, the service pauses trailing and checks broker order status before resuming. Ambiguous terminal states remain blocked for manual reconciliation.
