@@ -142,18 +142,6 @@ public class DashboardController {
         return ResponseEntity.ok(response);
     }
 
-    @PostMapping("/api/momentum/trailing/toggle")
-    @ResponseBody
-    public ResponseEntity<Map<String, Object>> toggleMomentumTrailing(@RequestParam boolean enabled) {
-        boolean applied = momentumTrailingExitService.setEnabled(enabled);
-        Map<String, Object> response = new HashMap<>();
-        response.put("success", true);
-        response.put("enabled", applied);
-        response.put("message", "momentum.trailing.enabled " + (applied ? "enabled" : "disabled")
-                + " for this application session");
-        return ResponseEntity.ok(response);
-    }
-
     @PostMapping("/api/margins/refresh")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> refreshMargins() {
