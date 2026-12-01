@@ -108,7 +108,7 @@ public class ReconciliationService {
      * This protects the in-memory position book from transient broker/API
      * inconsistencies and delayed order lifecycle events.
      *
-     * @return true only when both positions and holdings snapshots were valid
+     * @return true only when the Kite MIS positions and order snapshots are valid
      */
     public synchronized boolean syncBrokerPositions(boolean setTargetOrderId) {
         try {
