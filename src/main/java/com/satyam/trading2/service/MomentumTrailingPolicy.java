@@ -96,8 +96,8 @@ public final class MomentumTrailingPolicy {
                                             Environment environment, boolean brokerSupportsStopLimit,
                                             MomentumTrailingStateRepository stateRepository) {
         boolean liveOptIn = environment != null
-                && Boolean.parseBoolean(environment.getProperty("momentum.trailing.enabled", "false"))
-                && Boolean.parseBoolean(environment.getProperty("momentum.trailing.live-enabled", "false"));
+                && Boolean.parseBoolean(environment.getProperty("momentum.trailing.enabled", "true"))
+                && Boolean.parseBoolean(environment.getProperty("momentum.trailing.live-enabled", "true"));
         if (liveOptIn && position != null && stateRepository != null
                 && isManagedStrategy(position.getStrategy())) {
             try {
