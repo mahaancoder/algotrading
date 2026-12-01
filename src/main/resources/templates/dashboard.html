@@ -284,13 +284,18 @@
 </div>
 
 <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
         <div>
-            <h3 style="margin-bottom:4px;">Momentum Trailing SL-LIMIT</h3>
-            <div class="small">Live Kite SL-LIMIT placement requires both trailing opt-ins and all broker/instrument prerequisites.</div>
+            <h3 style="margin-bottom:4px;">Momentum Trailing SL-LIMIT (Kite)</h3>
+            <div class="small">Applies to Dip-Accumulator-Momentum intraday positions. Live orders still require the separate server-side live opt-in and all safety checks.</div>
+            <div id="momentumTrailingToggleStatus" class="small" style="margin-top:6px;">Loading status…</div>
         </div>
-        <span id="momentumTrailingToggleStatus" class="small">Loading status…</span>
+        <div style="display:flex;gap:8px;">
+            <button id="momentumTrailingEnableBtn" class="product-toggle-btn enabled" onclick="setMomentumTrailingEnabled(true)">TRAILING ON</button>
+            <button id="momentumTrailingDisableBtn" class="product-toggle-btn disabled" onclick="setMomentumTrailingEnabled(false)">TRAILING OFF</button>
+        </div>
     </div>
+    <div class="small" style="margin-top:8px;">Turning this off does not cancel an existing broker SL-LIMIT order. Such orders remain active at Kite; the app stops updating them until trailing is enabled again.</div>
 </div>
 
 <div class="card">
@@ -682,14 +687,41 @@
     // ─────────────────────────────────────────────────────────────────────
     // Render: Broker Funds & Usage cards (available margin, holdings, intraday)
     // ─────────────────────────────────────────────────────────────────────
+    function renderMomentumTrailingStatus(data){
+        const status=document.getElementById('momentumTrailingToggleStatus');
+        const on=document.getElementById('momentumTrailingEnableBtn');
+        const off=document.getElementById('momentumTrailingDisableBtn');
+        if(status) status.textContent='Runtime: '+(data.enabled?'ENABLED':'DISABLED')+' • Live order permission (server config): '+(data.liveEnabled?'ENABLED':'DISABLED');
+        if(on) { on.disabled=!!data.enabled; on.className='product-toggle-btn '+(data.enabled?'disabled':'enabled'); }
+        if(off) { off.disabled=!data.enabled; off.className='product-toggle-btn '+(data.enabled?'enabled':'disabled'); }
+    }
     async function loadMomentumTrailingFeatureStatus(){
         try {
             const response=await fetch('/api/momentum/trailing/status');
             const data=await response.json();
-            const status=document.getElementById('momentumTrailingToggleStatus');
-            if(status) status.textContent='Feature: '+(data.enabled?'ENABLED':'DISABLED')+' • Live order permission: '+(data.liveEnabled?'ENABLED':'DISABLED');
+            if(!response.ok) throw new Error(data.message||'Could not load trailing status');
+            renderMomentumTrailingStatus(data);
         } catch(e) {
-            document.getElementById('momentumTrailingToggleStatus').textContent='Unable to load trailing feature status';
+            const status=document.getElementById('momentumTrailingToggleStatus');
+            if(status) status.textContent='Unable to load trailing feature status: '+e.message;
+        }
+    }
+    async function setMomentumTrailingEnabled(enabled){
+        const on=document.getElementById('momentumTrailingEnableBtn');
+        const off=document.getElementById('momentumTrailingDisableBtn');
+        const status=document.getElementById('momentumTrailingToggleStatus');
+        if(on) on.disabled=true;
+        if(off) off.disabled=true;
+        if(status) status.textContent='Saving trailing setting…';
+        try {
+            const response=await fetch('/api/momentum/trailing/enabled?enabled='+enabled,{method:'POST'});
+            const data=await response.json();
+            if(!response.ok) throw new Error(data.message||'Could not update trailing setting');
+            renderMomentumTrailingStatus(data);
+            if(status) status.textContent=data.message+' Runtime: '+(data.enabled?'ENABLED':'DISABLED')+' • Live permission: '+(data.liveEnabled?'ENABLED':'DISABLED');
+        } catch(e) {
+            if(status) status.textContent='Failed to update trailing setting: '+e.message;
+            loadMomentumTrailingFeatureStatus();
         }
     }
     loadMomentumTrailingFeatureStatus();
