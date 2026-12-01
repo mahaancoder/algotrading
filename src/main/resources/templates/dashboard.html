@@ -686,9 +686,11 @@
     // ─────────────────────────────────────────────────────────────────────
     // Render: Broker Funds & Usage cards (available margin, holdings, intraday)
     // ─────────────────────────────────────────────────────────────────────
+    let momentumTrailingRuntimeEnabled = true;
     function renderMomentumTrailingStatus(data){
         const status=document.getElementById('momentumTrailingToggleStatus');
         const toggle=document.getElementById('momentumTrailingToggleBtn');
+        momentumTrailingRuntimeEnabled=!!data.enabled;
         if(status) status.textContent='Runtime: '+(data.enabled?'ENABLED':'DISABLED')+' • Live order permission (server config): '+(data.liveEnabled?'ENABLED':'DISABLED');
         if(toggle) {
             toggle.textContent='TRAILING: '+(data.enabled?'ON':'OFF');
@@ -710,8 +712,7 @@
     async function toggleMomentumTrailing(){
         const toggle=document.getElementById('momentumTrailingToggleBtn');
         const status=document.getElementById('momentumTrailingToggleStatus');
-        const currentlyEnabled=toggle && toggle.textContent.trim().endsWith('ON');
-        const enabled=!currentlyEnabled;
+        const enabled=!momentumTrailingRuntimeEnabled;
         if(toggle) toggle.disabled=true;
         if(status) status.textContent='Saving trailing setting…';
         try {
