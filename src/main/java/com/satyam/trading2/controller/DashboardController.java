@@ -8,6 +8,7 @@ import com.satyam.trading2.datamodel.Trade;
 import com.satyam.trading2.domain.service.PositionManager;
 import com.satyam.trading2.infrastructure.messaging.BroadcastService;
 import com.satyam.trading2.risk.RiskManager;
+import com.satyam.trading2.scheduler.MarginFetchScheduler;
 import com.satyam.trading2.service.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,6 +54,9 @@ public class DashboardController {
 
     @Autowired
     private RiskManager riskManager;
+
+    @Autowired
+    private MarginFetchScheduler marginFetchScheduler;
 
     @Value("${trading.paper.mode:false}")
     private boolean paperMode;
@@ -123,6 +127,14 @@ public class DashboardController {
         response.put("message", "All reserved capital cleared (strategy + symbol)");
         response.put("timestamp", System.currentTimeMillis());
         return ResponseEntity.ok(response);
+    }
+
+    @PostMapping("/api/margins/refresh")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> refreshMargins() {
+        Map<String, Object> result = marginFetchScheduler.refreshNow();
+        return Boolean.TRUE.equals(result.get("success"))
+                ? ResponseEntity.ok(result) : ResponseEntity.status(503).body(result);
     }
 
     // ═══════════════════════════════════════════════════════════════════════
