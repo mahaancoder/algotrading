@@ -72,6 +72,13 @@ public class KiteBroker implements Broker {
                 price, trigger, product, strategy);
 
         boolean accepted = brokerOrderId != null;
+        if (!accepted) {
+            log.error("[KiteBroker] SELL/BUY order rejected or not acknowledged: symbol={} side={} type={} qty={} limitPrice={} triggerPrice={} product={}",
+                    request.getSymbol(), side, type, request.getQuantity(), price, trigger, product);
+        } else {
+            log.info("[KiteBroker] Order accepted: orderId={} symbol={} side={} type={} qty={} limitPrice={} triggerPrice={} product={}",
+                    brokerOrderId, request.getSymbol(), side, type, request.getQuantity(), price, trigger, product);
+        }
         return BrokerOrderResponse.builder()
                 .brokerOrderId(brokerOrderId)
                 .internalOrderId(null) // set by caller (PendingOrderRepository) if needed
