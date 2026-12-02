@@ -143,7 +143,7 @@ public final class MomentumTrailingPolicy {
             }
             return "momentum trailing is disabled from the dashboard";
         }
-        if (!Boolean.parseBoolean(environment.getProperty("momentum.trailing.live-enabled", "false"))) {
+        if (!Boolean.parseBoolean(environment.getProperty("momentum.trailing.live-enabled", "true"))) {
             return "momentum.trailing.live-enabled=false (shadow mode only)";
         }
         if (!isManagedPosition(position, orders)) return "BUY order attribution is incomplete or does not match Dip-Accumulator-Momentum";
@@ -187,7 +187,7 @@ public final class MomentumTrailingPolicy {
                 "/home/ec2-user/momentum_trailing_runtime.json");
         Path path = Paths.get(config);
         if (!Files.exists(path)) {
-            return Boolean.parseBoolean(environment.getProperty("momentum.trailing.enabled", "false"));
+            return Boolean.parseBoolean(environment.getProperty("momentum.trailing.enabled", "true"));
         }
         try {
             com.fasterxml.jackson.databind.JsonNode node =
