@@ -443,13 +443,9 @@ public class MomentumTrailingExitService {
             return;
         }
 
-        // From 14:00 IST, positions that never activated trailing get one resting
-        // SELL LIMIT at +0.05% over average BUY price. Already-activated trailing
-        // positions continue under their existing trailing stop.
-        if (!state.isActivated() && !now.isBefore(LocalTime.of(14, 0))) {
-            placeAfternoonLimit(position, state, breakEven);
-            return;
-        }
+        // Recovery activation is mandatory. If price never reaches the configured
+        // activation threshold, keep the position open: do not create an afternoon
+        // fixed LIMIT SELL or an initial protective SL-LIMIT.
         if (!state.isActivated()) return;
         double triggerToWatch = Math.max(state.getWorkingTriggerPrice(), state.getDesiredTriggerPrice());
         if (triggerToWatch > 0 && ltp <= triggerToWatch) {
