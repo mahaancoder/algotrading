@@ -896,11 +896,14 @@ public class OrderServiceV2 {
 
                         if (symbol == null || symbol.trim().isEmpty()
                                 || quantityNode == null || !quantityNode.canConvertToInt()
-                                || !"MIS".equalsIgnoreCase(product)) {
+                                || (!"MIS".equalsIgnoreCase(product) && !"CNC".equalsIgnoreCase(product))) {
                             System.err.println("❌ [KiteSnapshot][MIS] Invalid position row (symbol/quantity/product); rejecting entire snapshot: "
                                     + posNode);
                             return null;
                         }
+                        // The day array can contain CNC activity, but CNC net inventory
+                        // is sourced only from /portfolio/holdings to avoid double-counting.
+                        if (!"MIS".equalsIgnoreCase(product)) continue;
                         int quantity = quantityNode.asInt();
                         if (quantity < 0) {
                             System.err.println("🚨 [KiteSnapshot][MIS] Negative net quantity for " + symbol + ": "
@@ -927,7 +930,7 @@ public class OrderServiceV2 {
                                 null, // entryOrderId
                                 null, // stopLossOrderId
                                 null, // targetOrderId
-                                "MIS".equals(product) ? Position.PositionType.INTRADAY : Position.PositionType.HOLDING
+                                Position.PositionType.INTRADAY
                         );
 
                         positions.add(position);
