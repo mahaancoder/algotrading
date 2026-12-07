@@ -206,7 +206,7 @@ public class MomentumTrailingExitService {
         }
         if (!MomentumTrailingPolicy.isStateStoreWritable(environment)) {
             if (!stateStoreUnavailableLogged) {
-                log.warn("[MomentumTrailing] State store is not writable; leaving legacy exit management active.");
+                log.warn("[MomentumTrailing] State store is not writable; Kite momentum positions remain exit-owned and legacy fixed-target/EOD management is blocked.");
                 stateStoreUnavailableLogged = true;
             }
             return;
@@ -259,7 +259,7 @@ public class MomentumTrailingExitService {
             alert(position, "EOD_EXIT_STARTED",
                     liveEnabled
                             ? "New entries are blocked. The trailing EOD exit is requested; if any live prerequisite is incomplete, the existing legacy exit path remains the fallback."
-                            : "Shadow tracking reached EOD. No trailing order was sent; legacy exit management remains active.");
+                            : "Shadow tracking reached EOD. No trailing order was sent; momentum positions remain open under momentum exit ownership.");
         }
 
         double ltp = LatestPriceHelper.getLatestPrice(position.getSymbol());
@@ -360,6 +360,15 @@ public class MomentumTrailingExitService {
             return; // Never SELL against an unresolved or still-live BUY.
         }
 
+        // Retire any legacy fixed target before evaluating trailing readiness or
+        // activation. A cancel request is insufficient: the broker must confirm a
+        // terminal order and all cumulative fills must be reconciled.
+        if (state.getExitOrderId() == null
+                && (position.getTargetOrderId() != null || position.getSecondaryTargetOrderId() != null)
+                && !retireLegacyTargets(position)) {
+            return;
+        }
+
         if (liveEnabled && !MomentumTrailingPolicy.isLivePolicyReady(
                 position, pendingOrderRepository, environment,
                 brokerOrderRouter.supportsSellStopLossLimit(position))) {
@@ -367,8 +376,8 @@ public class MomentumTrailingExitService {
                     position, pendingOrderRepository, environment,
                     brokerOrderRouter.supportsSellStopLossLimit(position));
             alert(position, "TRAILING_LIVE_POLICY_NOT_READY",
-                    "Kite trailing is not taking exit ownership: " + reason
-                            + ". Legacy fixed-target/EOD management remains active.");
+                    "Kite momentum exit ownership is retained, but trailing is waiting: " + reason
+                            + ". No legacy fixed-target SELL or holding conversion will be used.");
             return;
         }
 
@@ -422,7 +431,7 @@ public class MomentumTrailingExitService {
 
         if (!liveEnabled) {
             alert(position, "TRAILING_SHADOW_MODE_ONLY",
-                    "Trailing state is being tracked, but momentum.trailing.live-enabled=false. No broker SL-LIMIT order will be sent; the existing fixed-target/EOD path remains responsible for this position.");
+                    "Trailing state is being tracked, but momentum.trailing.live-enabled=false. No broker SELL will be sent; the position remains open and legacy fixed-target/EOD exits are blocked.");
             return;
         }
 
