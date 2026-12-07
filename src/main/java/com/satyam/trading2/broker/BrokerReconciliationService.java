@@ -43,8 +43,8 @@ public class BrokerReconciliationService {
     }
 
     /**
-     * Only Kite MIS + CNC holdings reconciliation is supported. Other broker routes are
-     * deliberately ignored; this service does not reconcile CNC holdings.
+     * Only Kite MIS positions + CNC holdings reconciliation is supported.
+     * Other broker routes are deliberately ignored.
      */
     public void reconcile(ExecutionRoute route) {
         if (route != ExecutionRoute.KITE) {
