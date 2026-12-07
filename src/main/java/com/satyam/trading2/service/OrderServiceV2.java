@@ -762,7 +762,9 @@ public class OrderServiceV2 {
 
             // Check if API call was successful
             if (json == null || !"success".equals(json.path("status").asText())) {
-                System.err.println("❌ Kite holdings response was not successful; rejecting snapshot.");
+                System.err.println("❌ [KiteSnapshot][CNC] /portfolio/holdings returned unsuccessful status: "
+                        + (json == null ? "empty JSON response" : json.path("message").asText("missing/unsuccessful status"))
+                        + "; rejecting snapshot.");
                 return null;
             }
 
@@ -771,7 +773,7 @@ public class OrderServiceV2 {
 
             // 🔍 DEBUG: Check data node
             if (data == null || !data.isArray()) {
-                System.err.println("❌ Kite holdings response has no valid data array; rejecting snapshot.");
+                System.err.println("❌ [KiteSnapshot][CNC] /portfolio/holdings response is missing data array; rejecting snapshot.");
                 return null;
             }
 
@@ -782,7 +784,8 @@ public class OrderServiceV2 {
                         JsonNode averageNode = holdingNode.get("average_price");
                         Integer quantityValue = calculateKiteSellableHoldingQuantity(holdingNode);
                         if (symbol == null || symbol.trim().isEmpty() || quantityValue == null) {
-                            System.err.println("⚠️ [getHoldings] Malformed Kite holding row; rejecting entire snapshot because symbol or sellable inventory is incomplete.");
+                            System.err.println("❌ [KiteSnapshot][CNC] Malformed holding row (symbol or quantity buckets missing/invalid); rejecting entire snapshot: "
+                                    + holdingNode);
                             return null;
                         }
                         int quantity = quantityValue;
@@ -790,7 +793,8 @@ public class OrderServiceV2 {
                         // omits average_price after a fully sold holding.
                         if (quantity <= 0) continue;
                         if (averageNode == null || !averageNode.isNumber() || averageNode.asDouble() <= 0) {
-                            System.err.println("⚠️ [getHoldings] Positive Kite inventory has no valid average_price; rejecting the entire snapshot.");
+                            System.err.println("❌ [KiteSnapshot][CNC] Positive holding inventory for " + symbol
+                                    + " has no valid average_price; rejecting entire snapshot.");
                             return null;
                         }
                         double avgPrice = averageNode.asDouble();
