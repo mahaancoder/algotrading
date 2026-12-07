@@ -7,7 +7,6 @@ import com.satyam.trading2.helpers.LatestPriceHelper;
 import com.satyam.trading2.order.BrokerOrderRouter;
 import com.satyam.trading2.order.SellLifecycleLockRegistry;
 import com.satyam.trading2.order.PendingOrderRepository;
-import com.satyam.trading2.service.ReconciliationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -29,14 +28,11 @@ public class TrailingStopScheduler {
 
 
     private final PositionManager positionManager;
-    private final ReconciliationService reconciliationService;
     private final com.satyam.trading2.service.KillSwitchService killSwitchService;
     private final PendingOrderRepository pendingOrderRepository;
     private final BrokerOrderRouter brokerOrderRouter;
     private final com.satyam.trading2.service.MomentumTrailingStateRepository momentumTrailingStateRepository;
 
-    private volatile long lastPositionSyncAtMillis = 0L;
-    private static final long POSITION_SYNC_INTERVAL_MILLIS = 60_000L;
     private static final double MIN_TARGET_CHANGE_FRACTION = 0.001; // 0.1%
 
     @Scheduled(cron = "0/10 * * * * MON-FRI")
@@ -72,23 +68,6 @@ public class TrailingStopScheduler {
 
 //        System.out.println("🔄 [TrailingStop] Running at " + now + " - threshold: " + threshold + "%");
 
-        long nowMillis = System.currentTimeMillis();
-        if (nowMillis - lastPositionSyncAtMillis >= POSITION_SYNC_INTERVAL_MILLIS) {
-            try {
-                boolean positionSyncSucceeded = reconciliationService.syncBrokerPositions(false);
-                // Throttle retries even when the broker snapshot is unavailable;
-                // otherwise a failed sync would be retried every 10-second trail tick.
-                lastPositionSyncAtMillis = System.currentTimeMillis();
-                if (!positionSyncSucceeded) {
-                    System.err.println("⚠️ [TrailingStop] Position sync was not authoritative; skipping this cycle.");
-                    return;
-                }
-            } catch (Exception syncException) {
-                System.err.println("⚠️ [TrailingStop] Broker position sync failed; skipping this trailing cycle to avoid acting on stale quantities: "
-                        + syncException.getMessage());
-                return;
-            }
-        }
         try {
             // Process ONLY intraday positions
             List<Position> openPositions = positionManager.getAllOpenPositions().stream()
