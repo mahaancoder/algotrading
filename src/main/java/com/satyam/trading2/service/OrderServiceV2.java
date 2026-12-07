@@ -864,19 +864,19 @@ public class OrderServiceV2 {
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                System.err.println("❌ Kite positions request failed with HTTP " + response.statusCode());
+                System.err.println("❌ [KiteSnapshot][MIS] /portfolio/positions failed: HTTP " + response.statusCode()
+                        + ", body=" + abbreviate(response.body(), 500));
                 return null;
             }
             JsonNode json = objectMapper.readTree(response.body());
-
-            // Check if API call was successful
-            if (!"success".equals(json.get("status").asText())) {
+            if (json == null || !"success".equals(json.path("status").asText())) {
+                System.err.println("❌ [KiteSnapshot][MIS] /portfolio/positions returned unsuccessful status: "
+                        + (json == null ? "empty JSON response" : json.path("message").asText("missing/unsuccessful status")));
                 return null;
             }
-
-            // Parse the data object
             JsonNode data = json.get("data");
             if (data == null || !data.isObject() || !data.has("day") || !data.get("day").isArray()) {
+                System.err.println("❌ [KiteSnapshot][MIS] /portfolio/positions response is missing data.day array; rejecting snapshot.");
                 return null;
             }
 
