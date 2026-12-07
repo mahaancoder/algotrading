@@ -79,7 +79,7 @@ public class ReconciliationService {
         try {
             // Step 1: Sync broker positions with our PositionManager
             if (!syncBrokerPositions(false)) {
-                log.warn("[Reconciliation] Skipping target-order reconciliation because the broker position snapshot was not safely applied.");
+                log.warn("[Reconciliation] Kite inventory reconciliation was incomplete; automated target-order reconciliation is skipped. See the preceding KiteSnapshot/authoritative-sync diagnostic for the failed endpoint.");
                 return;
             }
 
