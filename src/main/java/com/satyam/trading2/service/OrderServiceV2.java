@@ -762,7 +762,9 @@ public class OrderServiceV2 {
 
             // Check if API call was successful
             if (json == null || !"success".equals(json.path("status").asText())) {
-                System.err.println("❌ Kite holdings response was not successful; rejecting snapshot.");
+                System.err.println("❌ [KiteSnapshot][CNC] /portfolio/holdings returned unsuccessful status: "
+                        + (json == null ? "empty JSON response" : json.path("message").asText("missing/unsuccessful status"))
+                        + "; rejecting snapshot.");
                 return null;
             }
 
@@ -771,7 +773,7 @@ public class OrderServiceV2 {
 
             // 🔍 DEBUG: Check data node
             if (data == null || !data.isArray()) {
-                System.err.println("❌ Kite holdings response has no valid data array; rejecting snapshot.");
+                System.err.println("❌ [KiteSnapshot][CNC] /portfolio/holdings response is missing data array; rejecting snapshot.");
                 return null;
             }
 
@@ -782,7 +784,8 @@ public class OrderServiceV2 {
                         JsonNode averageNode = holdingNode.get("average_price");
                         Integer quantityValue = calculateKiteSellableHoldingQuantity(holdingNode);
                         if (symbol == null || symbol.trim().isEmpty() || quantityValue == null) {
-                            System.err.println("⚠️ [getHoldings] Malformed Kite holding row; rejecting entire snapshot because symbol or sellable inventory is incomplete.");
+                            System.err.println("❌ [KiteSnapshot][CNC] Malformed holding row (symbol or quantity buckets missing/invalid); rejecting entire snapshot: "
+                                    + holdingNode);
                             return null;
                         }
                         int quantity = quantityValue;
@@ -790,7 +793,8 @@ public class OrderServiceV2 {
                         // omits average_price after a fully sold holding.
                         if (quantity <= 0) continue;
                         if (averageNode == null || !averageNode.isNumber() || averageNode.asDouble() <= 0) {
-                            System.err.println("⚠️ [getHoldings] Positive Kite inventory has no valid average_price; rejecting the entire snapshot.");
+                            System.err.println("❌ [KiteSnapshot][CNC] Positive holding inventory for " + symbol
+                                    + " has no valid average_price; rejecting entire snapshot.");
                             return null;
                         }
                         double avgPrice = averageNode.asDouble();
@@ -864,19 +868,19 @@ public class OrderServiceV2 {
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                System.err.println("❌ Kite positions request failed with HTTP " + response.statusCode());
+                System.err.println("❌ [KiteSnapshot][MIS] /portfolio/positions failed: HTTP " + response.statusCode()
+                        + ", body=" + abbreviate(response.body(), 500));
                 return null;
             }
             JsonNode json = objectMapper.readTree(response.body());
-
-            // Check if API call was successful
-            if (!"success".equals(json.get("status").asText())) {
+            if (json == null || !"success".equals(json.path("status").asText())) {
+                System.err.println("❌ [KiteSnapshot][MIS] /portfolio/positions returned unsuccessful status: "
+                        + (json == null ? "empty JSON response" : json.path("message").asText("missing/unsuccessful status")));
                 return null;
             }
-
-            // Parse the data object
             JsonNode data = json.get("data");
             if (data == null || !data.isObject() || !data.has("day") || !data.get("day").isArray()) {
+                System.err.println("❌ [KiteSnapshot][MIS] /portfolio/positions response is missing data.day array; rejecting snapshot.");
                 return null;
             }
 
@@ -885,24 +889,35 @@ public class OrderServiceV2 {
             if (dayPositions != null && dayPositions.isArray()) {
                 for (JsonNode posNode : dayPositions) {
                     try {
-                        String symbol = posNode.get("tradingsymbol").asText();
-                        int quantity = posNode.get("quantity").asInt();
-                        double avgPrice = posNode.get("average_price").asDouble();
-                        String product = posNode.get("product").asText();
+                        String symbol = posNode.path("tradingsymbol").asText(null);
+                        JsonNode quantityNode = posNode.get("quantity");
+                        JsonNode averageNode = posNode.get("average_price");
+                        String product = posNode.path("product").asText(null);
 
-                        // A negative net quantity is a short position or an unexpected
-                        // broker state. Never hide it by treating it as an empty long position.
+                        if (symbol == null || symbol.trim().isEmpty()
+                                || quantityNode == null || !quantityNode.canConvertToInt()
+                                || (!"MIS".equalsIgnoreCase(product) && !"CNC".equalsIgnoreCase(product))) {
+                            System.err.println("❌ [KiteSnapshot][MIS] Invalid position row (symbol/quantity/product); rejecting entire snapshot: "
+                                    + posNode);
+                            return null;
+                        }
+                        // The day array can contain CNC activity, but CNC net inventory
+                        // is sourced only from /portfolio/holdings to avoid double-counting.
+                        if (!"MIS".equalsIgnoreCase(product)) continue;
+                        int quantity = quantityNode.asInt();
                         if (quantity < 0) {
-                            System.err.println("🚨 Negative Kite day quantity for " + symbol + ": " + quantity + "; rejecting snapshot.");
+                            System.err.println("🚨 [KiteSnapshot][MIS] Negative net quantity for " + symbol + ": "
+                                    + quantity + "; rejecting snapshot to avoid masking a short position.");
                             return null;
                         }
-                        if (quantity == 0) {
-                            continue;
-                        }
-                        if (symbol == null || symbol.trim().isEmpty() || avgPrice <= 0 || product == null) {
-                            System.err.println("❌ Invalid Kite position row; rejecting snapshot.");
+                        if (quantity == 0) continue;
+                        if (averageNode == null || !averageNode.isNumber()
+                                || !Double.isFinite(averageNode.asDouble()) || averageNode.asDouble() <= 0) {
+                            System.err.println("❌ [KiteSnapshot][MIS] Positive inventory for " + symbol
+                                    + " has invalid average_price; rejecting entire snapshot.");
                             return null;
                         }
+                        double avgPrice = averageNode.asDouble();
 
                         // Create Position object with INTRADAY type
                         Position position = new Position(
@@ -915,7 +930,7 @@ public class OrderServiceV2 {
                                 null, // entryOrderId
                                 null, // stopLossOrderId
                                 null, // targetOrderId
-                                "MIS".equals(product) ? Position.PositionType.INTRADAY : Position.PositionType.HOLDING
+                                Position.PositionType.INTRADAY
                         );
 
                         positions.add(position);

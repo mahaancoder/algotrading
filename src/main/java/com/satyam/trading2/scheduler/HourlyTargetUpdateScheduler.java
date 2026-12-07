@@ -7,7 +7,6 @@ import com.satyam.trading2.infrastructure.messaging.BroadcastService;
 import com.satyam.trading2.order.PendingOrderRepository;
 import com.satyam.trading2.order.BrokerOrderRouter;
 import com.satyam.trading2.order.SellLifecycleLockRegistry;
-import com.satyam.trading2.service.ReconciliationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -28,7 +27,6 @@ public class HourlyTargetUpdateScheduler {
     private final PositionManager positionManager;
     private final BroadcastService broadcastService;
     private final PendingOrderRepository pendingOrderRepository;
-    private final ReconciliationService reconciliationService;
     private final BrokerOrderRouter brokerOrderRouter;
     private final com.satyam.trading2.service.KillSwitchService killSwitchService;
     private final com.satyam.trading2.service.MomentumTrailingStateRepository momentumTrailingStateRepository;
@@ -108,10 +106,6 @@ public class HourlyTargetUpdateScheduler {
         System.out.println("🔔 " + timeLabel + " - Updating target orders - " + timeWindow);
 
         try {
-            if (!reconciliationService.syncBrokerPositions(false)) {
-                System.err.println("🛑 [HourlyTargetUpdateScheduler] Skipping target update because broker position sync was not authoritative.");
-                return;
-            }
             List<Position> intradayPositions = positionManager.getAllOpenPositions().stream()
                     .filter(p -> p.getPositionType() == INTRADAY)
                     .filter(p -> !com.satyam.trading2.service.MomentumTrailingPolicy.isKiteMomentumExitOwned(p))
