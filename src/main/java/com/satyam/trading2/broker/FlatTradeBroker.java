@@ -53,8 +53,8 @@ public class FlatTradeBroker extends AbstractRestBroker {
         if (!ok(result)) throw new IllegalStateException("FlatTrade SearchScrip failed: "+result.path("emsg").asText(""));
         JsonNode rows=result.path("values");
         if (!rows.isArray()) throw new IllegalStateException("FlatTrade SearchScrip returned no values array");
-        for(JsonNode row:rows) if(symbol.equalsIgnoreCase(row.path("cname").asText(""))
-                || symbol.equalsIgnoreCase(row.path("tsym").asText("")))
+        for(JsonNode row:rows) if(symbol.equalsIgnoreCase(stripEquitySuffix(row.path("tsym").asText("")))
+                || symbol.equalsIgnoreCase(row.path("cname").asText("")))
             return row;
         throw new IllegalStateException("No exact FlatTrade instrument mapping for "+exchange+":"+symbol);
     }
@@ -72,7 +72,7 @@ public class FlatTradeBroker extends AbstractRestBroker {
             p.put("qty",String.valueOf(r.getQuantity())); p.put("dscqty","0");
             p.put("trantype",r.getTransactionType()==TransactionType.BUY?"B":"S");
             p.put("prd",product(r.getProductType())); p.put("prctyp",orderType(r.getOrderType()));
-            p.put("ret","DAY"); p.put("amo","NO");
+            p.put("ret","DAY");
             boolean buy=r.getTransactionType()==TransactionType.BUY;
             if (r.getOrderType() == OrderType.MARKET)
                 return rejected("Market orders are not enabled: PiConnect v2 order documentation for this integration only confirms LMT and SL-LMT.");
@@ -110,7 +110,7 @@ public class FlatTradeBroker extends AbstractRestBroker {
             p.put("tsym",inst.path("tsym").asText()); p.put("qty",String.valueOf(r.getQuantity()));
             p.put("prc",toTickPrice(r.getSymbol(),r.getPrice(),r.getTransactionType()==TransactionType.BUY));
             p.put("prctyp",orderType(r.getOrderType())); p.put("ret","DAY");
-            p.put("rorgqty",String.valueOf(r.getQuantity()));
+
             if(r.getTriggerPrice()!=null)p.put("trgprc",String.valueOf(r.getTriggerPrice()));
             JsonNode n=call("ModifyOrder",p); if(!ok(n))log.warn("[FlatTradeBroker] Modify rejected: {}",n.path("emsg").asText(""));
         } catch(Exception e){log.error("[FlatTradeBroker] Modify failed: {}",e.getMessage());}
