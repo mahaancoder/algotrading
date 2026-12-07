@@ -189,6 +189,10 @@ public class MomentumTrailingExitService {
     @Scheduled(fixedDelayString = "${momentum.trailing.poll-ms:1000}")
     public void manageMomentumPositions() {
         if (!enabled) {
+            // Exit ownership must not depend on the trailing feature switch.
+            // Retire legacy targets through broker-confirmed cancellation/fill
+            // reconciliation even while trailing state tracking is disabled.
+            retireLegacyTargetsForOwnedPositions();
             if (!featureDisabledLogged) {
                 log.warn("[MomentumTrailing] Disabled: set momentum.trailing.enabled=true to begin state tracking. No SL-LIMIT orders can be submitted.");
                 featureDisabledLogged = true;
@@ -205,8 +209,11 @@ public class MomentumTrailingExitService {
             cancelAllPendingMomentumBuys();
         }
         if (!MomentumTrailingPolicy.isStateStoreWritable(environment)) {
+            // The state store is unavailable, so do not attempt trailing actions;
+            // still retire any legacy fixed target to prevent a silent fallback.
+            retireLegacyTargetsForOwnedPositions();
             if (!stateStoreUnavailableLogged) {
-                log.warn("[MomentumTrailing] State store is not writable; leaving legacy exit management active.");
+                log.warn("[MomentumTrailing] State store is not writable; Kite momentum positions remain exit-owned and legacy fixed-target/EOD management is blocked.");
                 stateStoreUnavailableLogged = true;
             }
             return;
@@ -258,8 +265,8 @@ public class MomentumTrailingExitService {
             }
             alert(position, "EOD_EXIT_STARTED",
                     liveEnabled
-                            ? "New entries are blocked. The trailing EOD exit is requested; if any live prerequisite is incomplete, the existing legacy exit path remains the fallback."
-                            : "Shadow tracking reached EOD. No trailing order was sent; legacy exit management remains active.");
+                            ? "New entries are blocked. The momentum EOD exit is requested and will proceed only through the momentum exit manager when its safety prerequisites are satisfied; no legacy fallback is allowed."
+                            : "Shadow tracking reached EOD. No trailing order was sent; momentum positions remain open under momentum exit ownership.");
         }
 
         double ltp = LatestPriceHelper.getLatestPrice(position.getSymbol());
@@ -360,6 +367,15 @@ public class MomentumTrailingExitService {
             return; // Never SELL against an unresolved or still-live BUY.
         }
 
+        // Retire any legacy fixed target before evaluating trailing readiness or
+        // activation. A cancel request is insufficient: the broker must confirm a
+        // terminal order and all cumulative fills must be reconciled.
+        if (state.getExitOrderId() == null
+                && (position.getTargetOrderId() != null || position.getSecondaryTargetOrderId() != null)
+                && !retireLegacyTargets(position)) {
+            return;
+        }
+
         if (liveEnabled && !MomentumTrailingPolicy.isLivePolicyReady(
                 position, pendingOrderRepository, environment,
                 brokerOrderRouter.supportsSellStopLossLimit(position))) {
@@ -367,8 +383,8 @@ public class MomentumTrailingExitService {
                     position, pendingOrderRepository, environment,
                     brokerOrderRouter.supportsSellStopLossLimit(position));
             alert(position, "TRAILING_LIVE_POLICY_NOT_READY",
-                    "Kite trailing is not taking exit ownership: " + reason
-                            + ". Legacy fixed-target/EOD management remains active.");
+                    "Kite momentum exit ownership is retained, but trailing is waiting: " + reason
+                            + ". No legacy fixed-target SELL or holding conversion will be used.");
             return;
         }
 
@@ -422,7 +438,7 @@ public class MomentumTrailingExitService {
 
         if (!liveEnabled) {
             alert(position, "TRAILING_SHADOW_MODE_ONLY",
-                    "Trailing state is being tracked, but momentum.trailing.live-enabled=false. No broker SL-LIMIT order will be sent; the existing fixed-target/EOD path remains responsible for this position.");
+                    "Trailing state is being tracked, but momentum.trailing.live-enabled=false. No broker SELL will be sent; the position remains open and legacy fixed-target/EOD exits are blocked.");
             return;
         }
 
@@ -443,13 +459,9 @@ public class MomentumTrailingExitService {
             return;
         }
 
-        // From 14:00 IST, positions that never activated trailing get one resting
-        // SELL LIMIT at +0.05% over average BUY price. Already-activated trailing
-        // positions continue under their existing trailing stop.
-        if (!state.isActivated() && !now.isBefore(LocalTime.of(14, 0))) {
-            placeAfternoonLimit(position, state, breakEven);
-            return;
-        }
+        // Recovery activation is mandatory. If price never reaches the configured
+        // activation threshold, keep the position open: do not create an afternoon
+        // fixed LIMIT SELL or an initial protective SL-LIMIT.
         if (!state.isActivated()) return;
         double triggerToWatch = Math.max(state.getWorkingTriggerPrice(), state.getDesiredTriggerPrice());
         if (triggerToWatch > 0 && ltp <= triggerToWatch) {
@@ -699,6 +711,26 @@ public class MomentumTrailingExitService {
                 return;
             }
             placeStop(position, state, breakEven, ltp);
+        }
+    }
+
+    private void retireLegacyTargetsForOwnedPositions() {
+        for (Position position : positionManager.getAllOpenPositions()) {
+            if (!MomentumTrailingPolicy.isKiteMomentumExitOwned(position)
+                    || (position.getTargetOrderId() == null && position.getSecondaryTargetOrderId() == null)) {
+                continue;
+            }
+            try {
+                synchronized (SellLifecycleLockRegistry.lockFor(position)) {
+                    if (position.isOpen() && (position.getTargetOrderId() != null
+                            || position.getSecondaryTargetOrderId() != null)) {
+                        retireLegacyTargets(position);
+                    }
+                }
+            } catch (Exception e) {
+                log.error("[MomentumTrailing] Could not retire legacy target for {}: {}",
+                        position.getSymbol(), e.getMessage(), e);
+            }
         }
     }
 

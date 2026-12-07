@@ -222,6 +222,22 @@ public final class MomentumTrailingPolicy {
                 .doubleValue();
     }
 
+    /**
+     * Exit ownership is determined by strategy identity, not by whether the
+     * trailing implementation is currently ready to submit a broker order.
+     * A Kite MIS momentum position must never fall back to legacy fixed targets.
+     */
+    public static boolean isKiteMomentumExitOwned(Position position) {
+        if (position == null || !isManagedStrategy(position.getStrategy())
+                || position.getPositionType() != Position.PositionType.INTRADAY) {
+            return false;
+        }
+        String broker = position.getBroker() != null
+                ? position.getBroker().trim().toUpperCase(Locale.ROOT)
+                : position.getExecutionRoute() != null ? position.getExecutionRoute().name() : "KITE";
+        return "KITE".equals(broker);
+    }
+
     public static boolean isManagedStrategy(String strategy) {
         if (strategy == null) return false;
         String normalized = strategy.trim();

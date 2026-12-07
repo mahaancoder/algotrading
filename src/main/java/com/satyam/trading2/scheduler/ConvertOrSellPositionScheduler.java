@@ -87,11 +87,10 @@ public class ConvertOrSellPositionScheduler {
                         + " liquidation: momentum BUY cancellation/fill reconciliation is unresolved.");
                 continue;
             }
-            // Momentum positions are closed by the dedicated trailing EOD manager.
-            // Do not convert them into holdings or replace their protective SELL here.
-            if (com.satyam.trading2.service.MomentumTrailingPolicy.isLivePolicyReady(
-                    position, pendingOrderRepository, environment,
-                    brokerOrderRouter.supportsSellStopLossLimit(position), momentumTrailingStateRepository)) continue;
+            // Kite momentum positions retain exclusive exit ownership even when
+            // trailing prerequisites are unavailable. Never fall back to the legacy
+            // EOD market/target/holding-conversion path for these positions.
+            if (com.satyam.trading2.service.MomentumTrailingPolicy.isKiteMomentumExitOwned(position)) continue;
             intradayPositions.add(position);
         }
 
