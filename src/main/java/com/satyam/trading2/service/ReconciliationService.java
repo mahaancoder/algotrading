@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -50,8 +51,8 @@ public class ReconciliationService {
     private volatile boolean manualKiteMarketSellObserved;
 
     // ─────────────────────────────────────────────────────────────────────
-    // This service reconciles Kite MIS positions only. CNC holdings and
-    // positions owned by other brokers are intentionally left untouched.
+    // This service reconciles Kite MIS positions and CNC holdings.
+    // Positions owned by other brokers are intentionally left untouched.
     private static String brokerOf(Position p) {
         return p.getBroker() != null ? p.getBroker() : "KITE";
     }
@@ -66,7 +67,7 @@ public class ReconciliationService {
 
     public void reconcile() {
         // Check if current time is within trading window (9:20 AM to 3:00 PM)
-        LocalTime now = LocalTime.now();
+        LocalTime now = LocalTime.now(ZoneId.of("Asia/Kolkata"));
         LocalTime startTime = LocalTime.of(9, 20);
         LocalTime endTime = LocalTime.of(15, 0);
 
@@ -101,20 +102,26 @@ public class ReconciliationService {
     }
 
     /**
-     * Applies one serialized, validated Kite position snapshot.
+     * Applies one serialized, validated Kite MIS + CNC inventory snapshot.
      *
      * Missing positions require two consecutive authoritative snapshots and
      * must have no live or unresolved SELL order before local state is removed.
      * This protects the in-memory position book from transient broker/API
      * inconsistencies and delayed order lifecycle events.
      *
-     * @return true only when the Kite MIS positions and order snapshots are valid
+     * @return true only when the Kite MIS, CNC holdings and order snapshots are valid
      */
     public synchronized boolean syncBrokerPositions(boolean setTargetOrderId) {
         try {
             List<Position> brokerPositions = orderServiceV2.getPositions();
             if (brokerPositions == null) {
-                log.error("[Reconciliation] Kite positions snapshot unavailable; retaining all local positions.");
+                log.error("[Reconciliation] AUTHORITATIVE SYNC FAILED: Kite /portfolio/positions snapshot is unavailable or malformed. No local inventory was changed.");
+                return false;
+            }
+
+            List<Position> brokerHoldings = orderServiceV2.getHoldings();
+            if (brokerHoldings == null) {
+                log.error("[Reconciliation] AUTHORITATIVE SYNC FAILED: Kite /portfolio/holdings snapshot is unavailable or malformed. No local inventory was changed.");
                 return false;
             }
 
@@ -123,7 +130,7 @@ public class ReconciliationService {
             // releasing a reservation based on a position snapshot alone.
             List<Order> orderSnapshot = orderServiceV2.fetchOrdersSnapshot();
             if (orderSnapshot == null) {
-                log.error("[Reconciliation] Kite order-book snapshot unavailable; retaining local order references and skipping automation.");
+                log.error("[Reconciliation] AUTHORITATIVE SYNC FAILED: Kite /orders snapshot is unavailable or malformed. Inventory snapshots were fetched, but no local inventory/order state was changed because SELL lifecycle safety cannot be established.");
                 return false;
             }
             manualKiteMarketSellObserved = orderSnapshot.stream()
@@ -131,20 +138,31 @@ public class ReconciliationService {
                     .filter(o -> o.getOrderId() != null)
                     .filter(o -> "SELL".equalsIgnoreCase(o.getTransactionType()))
                     .filter(o -> "MARKET".equalsIgnoreCase(o.getOrderType()))
-                    .filter(o -> "MIS".equalsIgnoreCase(o.getProduct()))
+                    .filter(o -> "MIS".equalsIgnoreCase(o.getProduct())
+                            || "CNC".equalsIgnoreCase(o.getProduct()))
                     .anyMatch(o -> !pendingOrderRepository
                             .findByBrokerAndBrokerOrderId("KITE", o.getOrderId()).isPresent());
 
-            List<Position> allBrokerPositions = brokerPositions.stream()
-                    .filter(p -> p != null && p.getPositionType() == Position.PositionType.INTRADAY)
-                    .collect(Collectors.toList());
+            List<Position> allBrokerPositions = new ArrayList<>();
+            allBrokerPositions.addAll(brokerPositions.stream()
+                    .filter(java.util.Objects::nonNull)
+                    .filter(p -> p.getPositionType() == Position.PositionType.INTRADAY)
+                    .collect(Collectors.toList()));
+            allBrokerPositions.addAll(brokerHoldings.stream()
+                    .filter(java.util.Objects::nonNull)
+                    .filter(p -> p.getPositionType() == Position.PositionType.HOLDING)
+                    .collect(Collectors.toList()));
+
+            log.info("[Reconciliation] Validated Kite inventory snapshots: MIS positions={}, CNC holdings={}, order-book rows={}.",
+                    brokerPositions.size(), brokerHoldings.size(), orderSnapshot.size());
 
             // Include tombstones: broker-confirmed inventory must be able to restore
             // rows hidden from ordinary open-position views after a local completion.
             List<Position> ourPositions = positionRepository.getAllPositions().stream()
                     .filter(java.util.Objects::nonNull)
                     .filter(ReconciliationService::isKite)
-                    .filter(p -> p.getPositionType() == Position.PositionType.INTRADAY)
+                    .filter(p -> p.getPositionType() == Position.PositionType.INTRADAY
+                            || p.getPositionType() == Position.PositionType.HOLDING)
                     .collect(Collectors.toList());
 
             for (Position brokerPos : allBrokerPositions) {
@@ -248,8 +266,8 @@ public class ReconciliationService {
             }
 
             // A missing symbol/product is not sufficient evidence to delete a
-            // position. First obtain a strict order-book snapshot; if it is
-            // unavailable, retain every missing local position.
+            // position. The strict order-book snapshot is required before
+            // removing either MIS or CNC inventory.
             List<Position> missingLocals = ourPositions.stream()
                     .filter(local -> allBrokerPositions.stream().noneMatch(p ->
                             p.getSymbol().equalsIgnoreCase(local.getSymbol())
@@ -328,7 +346,8 @@ public class ReconciliationService {
 
         for (PendingOrder pending : pendingOrderRepository.findAll()) {
             if (pending == null || pending.getSide() != TradeSide.SELL
-                    || pending.getPositionType() != Position.PositionType.INTRADAY
+                    || (pending.getPositionType() != Position.PositionType.INTRADAY
+                        && pending.getPositionType() != Position.PositionType.HOLDING)
                     || !"KITE".equalsIgnoreCase(pending.getBroker() == null ? "KITE" : pending.getBroker())) {
                 continue;
             }
@@ -363,7 +382,8 @@ public class ReconciliationService {
 
         for (Position position : positionRepository.getAllPositions()) {
             if (position == null || !isKite(position)
-                    || position.getPositionType() != Position.PositionType.INTRADAY) continue;
+                    || (position.getPositionType() != Position.PositionType.INTRADAY
+                        && position.getPositionType() != Position.PositionType.HOLDING)) continue;
             synchronized (SellLifecycleLockRegistry.lockFor(position)) {
                 boolean changed = false;
                 String primary = position.getTargetOrderId();
@@ -388,10 +408,10 @@ public class ReconciliationService {
         if (orderId == null) return false;
         Order order = byId.get(orderId);
         if (order == null || order.getStatus() == null || order.getFilledQuantity() == null) return false;
-        if (position.getPositionType() != Position.PositionType.INTRADAY
-                || !position.getSymbol().equalsIgnoreCase(order.getTradingSymbol())
+        String expectedProduct = position.getPositionType() == Position.PositionType.HOLDING ? "CNC" : "MIS";
+        if (!position.getSymbol().equalsIgnoreCase(order.getTradingSymbol())
                 || !"SELL".equalsIgnoreCase(order.getTransactionType())
-                || !"MIS".equalsIgnoreCase(order.getProduct())) return false;
+                || !expectedProduct.equalsIgnoreCase(order.getProduct())) return false;
         String status = order.getStatus().trim().toUpperCase(java.util.Locale.ROOT);
         return "COMPLETE".equals(status) || "FILLED".equals(status)
                 || "CANCELLED".equals(status) || "CANCELED".equals(status)
