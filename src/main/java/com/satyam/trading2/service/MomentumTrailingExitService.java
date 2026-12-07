@@ -188,6 +188,10 @@ public class MomentumTrailingExitService {
 
     @Scheduled(fixedDelayString = "${momentum.trailing.poll-ms:1000}")
     public void manageMomentumPositions() {
+        // Exit ownership must not depend on the trailing feature/state-store
+        // switches. Retire pre-existing legacy targets using broker-confirmed
+        // cancellation and fill reconciliation before any early return.
+        retireLegacyTargetsForOwnedPositions();
         if (!enabled) {
             if (!featureDisabledLogged) {
                 log.warn("[MomentumTrailing] Disabled: set momentum.trailing.enabled=true to begin state tracking. No SL-LIMIT orders can be submitted.");
@@ -258,7 +262,7 @@ public class MomentumTrailingExitService {
             }
             alert(position, "EOD_EXIT_STARTED",
                     liveEnabled
-                            ? "New entries are blocked. The trailing EOD exit is requested; if any live prerequisite is incomplete, the existing legacy exit path remains the fallback."
+                            ? "New entries are blocked. The momentum EOD exit is requested and will proceed only through the momentum exit manager when its safety prerequisites are satisfied; no legacy fallback is allowed."
                             : "Shadow tracking reached EOD. No trailing order was sent; momentum positions remain open under momentum exit ownership.");
         }
 
@@ -704,6 +708,26 @@ public class MomentumTrailingExitService {
                 return;
             }
             placeStop(position, state, breakEven, ltp);
+        }
+    }
+
+    private void retireLegacyTargetsForOwnedPositions() {
+        for (Position position : positionManager.getAllOpenPositions()) {
+            if (!MomentumTrailingPolicy.isKiteMomentumExitOwned(position)
+                    || (position.getTargetOrderId() == null && position.getSecondaryTargetOrderId() == null)) {
+                continue;
+            }
+            try {
+                synchronized (SellLifecycleLockRegistry.lockFor(position)) {
+                    if (position.isOpen() && (position.getTargetOrderId() != null
+                            || position.getSecondaryTargetOrderId() != null)) {
+                        retireLegacyTargets(position);
+                    }
+                }
+            } catch (Exception e) {
+                log.error("[MomentumTrailing] Could not retire legacy target for {}: {}",
+                        position.getSymbol(), e.getMessage(), e);
+            }
         }
     }
 
