@@ -188,11 +188,11 @@ public class MomentumTrailingExitService {
 
     @Scheduled(fixedDelayString = "${momentum.trailing.poll-ms:1000}")
     public void manageMomentumPositions() {
-        // Exit ownership must not depend on the trailing feature/state-store
-        // switches. Retire pre-existing legacy targets using broker-confirmed
-        // cancellation and fill reconciliation before any early return.
-        retireLegacyTargetsForOwnedPositions();
         if (!enabled) {
+            // Exit ownership must not depend on the trailing feature switch.
+            // Retire legacy targets through broker-confirmed cancellation/fill
+            // reconciliation even while trailing state tracking is disabled.
+            retireLegacyTargetsForOwnedPositions();
             if (!featureDisabledLogged) {
                 log.warn("[MomentumTrailing] Disabled: set momentum.trailing.enabled=true to begin state tracking. No SL-LIMIT orders can be submitted.");
                 featureDisabledLogged = true;
@@ -209,6 +209,9 @@ public class MomentumTrailingExitService {
             cancelAllPendingMomentumBuys();
         }
         if (!MomentumTrailingPolicy.isStateStoreWritable(environment)) {
+            // The state store is unavailable, so do not attempt trailing actions;
+            // still retire any legacy fixed target to prevent a silent fallback.
+            retireLegacyTargetsForOwnedPositions();
             if (!stateStoreUnavailableLogged) {
                 log.warn("[MomentumTrailing] State store is not writable; Kite momentum positions remain exit-owned and legacy fixed-target/EOD management is blocked.");
                 stateStoreUnavailableLogged = true;
