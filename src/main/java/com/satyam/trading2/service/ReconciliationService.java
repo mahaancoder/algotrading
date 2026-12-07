@@ -465,6 +465,7 @@ public class ReconciliationService {
                 .filter(p -> p.getPositionType() == Position.PositionType.INTRADAY)
                 // Momentum SELL SL-LIMITs are reconciled through stopLossOrderId;
                 // never adopt or replace them as fixed target orders.
+                .filter(p -> !com.satyam.trading2.service.MomentumTrailingPolicy.isKiteMomentumExitOwned(p))
                 .filter(p -> !com.satyam.trading2.service.MomentumTrailingPolicy.isLivePolicyReady(
                         p, pendingOrderRepository, environment, brokerOrderRouter.supportsSellStopLossLimit(p), momentumTrailingStateRepository))
                 .filter(p -> !p.isExitProcessed())
