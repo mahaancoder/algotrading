@@ -885,24 +885,32 @@ public class OrderServiceV2 {
             if (dayPositions != null && dayPositions.isArray()) {
                 for (JsonNode posNode : dayPositions) {
                     try {
-                        String symbol = posNode.get("tradingsymbol").asText();
-                        int quantity = posNode.get("quantity").asInt();
-                        double avgPrice = posNode.get("average_price").asDouble();
-                        String product = posNode.get("product").asText();
+                        String symbol = posNode.path("tradingsymbol").asText(null);
+                        JsonNode quantityNode = posNode.get("quantity");
+                        JsonNode averageNode = posNode.get("average_price");
+                        String product = posNode.path("product").asText(null);
 
-                        // A negative net quantity is a short position or an unexpected
-                        // broker state. Never hide it by treating it as an empty long position.
+                        if (symbol == null || symbol.trim().isEmpty()
+                                || quantityNode == null || !quantityNode.canConvertToInt()
+                                || !"MIS".equalsIgnoreCase(product)) {
+                            System.err.println("❌ [KiteSnapshot][MIS] Invalid position row (symbol/quantity/product); rejecting entire snapshot: "
+                                    + posNode);
+                            return null;
+                        }
+                        int quantity = quantityNode.asInt();
                         if (quantity < 0) {
-                            System.err.println("🚨 Negative Kite day quantity for " + symbol + ": " + quantity + "; rejecting snapshot.");
+                            System.err.println("🚨 [KiteSnapshot][MIS] Negative net quantity for " + symbol + ": "
+                                    + quantity + "; rejecting snapshot to avoid masking a short position.");
                             return null;
                         }
-                        if (quantity == 0) {
-                            continue;
-                        }
-                        if (symbol == null || symbol.trim().isEmpty() || avgPrice <= 0 || product == null) {
-                            System.err.println("❌ Invalid Kite position row; rejecting snapshot.");
+                        if (quantity == 0) continue;
+                        if (averageNode == null || !averageNode.isNumber()
+                                || !Double.isFinite(averageNode.asDouble()) || averageNode.asDouble() <= 0) {
+                            System.err.println("❌ [KiteSnapshot][MIS] Positive inventory for " + symbol
+                                    + " has invalid average_price; rejecting entire snapshot.");
                             return null;
                         }
+                        double avgPrice = averageNode.asDouble();
 
                         // Create Position object with INTRADAY type
                         Position position = new Position(
