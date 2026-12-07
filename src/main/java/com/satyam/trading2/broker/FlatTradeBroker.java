@@ -11,8 +11,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,9 +36,8 @@ public class FlatTradeBroker extends AbstractRestBroker {
     private JsonNode call(String endpoint, Map<String,String> payload) throws Exception {
         if (!config.isAuthenticated()) throw new IllegalStateException("FlatTrade is not authenticated");
         String jData=objectMapper.writeValueAsString(payload);
-        String body="jData="+URLEncoder.encode(jData, StandardCharsets.UTF_8)
-                +"&jKey="+URLEncoder.encode(config.getAccessToken(), StandardCharsets.UTF_8);
-        return postForm(config.getBaseUrl()+"/"+endpoint,body,SLOW_REQUEST_TIMEOUT_MS);
+        String body="jData="+jData+"&jKey="+config.getAccessToken();
+        return postJson(config.getBaseUrl()+"/"+endpoint,body,"application/json",null,SLOW_REQUEST_TIMEOUT_MS);
     }
     private boolean ok(JsonNode n) {
         return n!=null && "OK".equalsIgnoreCase(n.path("stat").asText(""));
@@ -77,7 +74,9 @@ public class FlatTradeBroker extends AbstractRestBroker {
             p.put("prd",product(r.getProductType())); p.put("prctyp",orderType(r.getOrderType()));
             p.put("ret","DAY"); p.put("amo","NO");
             boolean buy=r.getTransactionType()==TransactionType.BUY;
-            p.put("prc",r.getOrderType()==OrderType.MARKET?"0":toTickPrice(r.getSymbol(),r.getPrice(),buy));
+            if (r.getOrderType() == OrderType.MARKET)
+                return rejected("Market orders are not enabled: PiConnect v2 order documentation for this integration only confirms LMT and SL-LMT.");
+            p.put("prc",toTickPrice(r.getSymbol(),r.getPrice(),buy));
             if(r.getOrderType()==OrderType.STOP_LOSS) {
                 if(r.getTriggerPrice()==null || r.getTriggerPrice()<=0) return rejected("SL-LIMIT requires a positive trigger price");
                 p.put("trgprc",toTickPriceNearest(r.getSymbol(),r.getTriggerPrice()));
@@ -109,7 +108,9 @@ public class FlatTradeBroker extends AbstractRestBroker {
             JsonNode inst=resolve(r.getExchange()==null?"NSE":r.getExchange(),r.getSymbol());
             Map<String,String> p=base(); p.put("norenordno",id); p.put("exch",r.getExchange()==null?"NSE":r.getExchange());
             p.put("tsym",inst.path("tsym").asText()); p.put("qty",String.valueOf(r.getQuantity()));
-            p.put("prc",String.valueOf(r.getPrice())); p.put("prctyp",orderType(r.getOrderType()));
+            p.put("prc",toTickPrice(r.getSymbol(),r.getPrice(),r.getTransactionType()==TransactionType.BUY));
+            p.put("prctyp",orderType(r.getOrderType())); p.put("ret","DAY");
+            p.put("rorgqty",String.valueOf(r.getQuantity()));
             if(r.getTriggerPrice()!=null)p.put("trgprc",String.valueOf(r.getTriggerPrice()));
             JsonNode n=call("ModifyOrder",p); if(!ok(n))log.warn("[FlatTradeBroker] Modify rejected: {}",n.path("emsg").asText(""));
         } catch(Exception e){log.error("[FlatTradeBroker] Modify failed: {}",e.getMessage());}
@@ -162,7 +163,8 @@ public class FlatTradeBroker extends AbstractRestBroker {
                 if (!"OK".equalsIgnoreCase(row.path("stat").asText("OK"))) return null;
                 if (!symbol.equalsIgnoreCase(stripEquitySuffix(row.path("tsym").asText("")))) continue;
                 String product = row.path("prd").asText(row.path("prarr").asText(""));
-                if (!product.isBlank() && !"I".equalsIgnoreCase(product)) continue;
+                if (product.isBlank()) return null; // Cannot prove which product owns this net quantity.
+                if (!"I".equalsIgnoreCase(product)) continue;
                 int net = strictInt(row, "netqty");
                 int openSell = strictNonNegative(row, "opensellqty");
                 if (net == Integer.MIN_VALUE || openSell < 0) return null;
