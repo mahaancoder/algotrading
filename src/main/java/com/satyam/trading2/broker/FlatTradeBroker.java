@@ -127,7 +127,74 @@ public class FlatTradeBroker extends AbstractRestBroker {
         if("CANCELED".equals(s)||"CANCELLED".equals(s))return BrokerOrderStatus.CANCELLED;
         if("TRIGGER PENDING".equals(s))return BrokerOrderStatus.TRIGGER_PENDING;
         if(f>0)return BrokerOrderStatus.PARTIALLY_FILLED;return BrokerOrderStatus.OPEN;}
-    @Override public Integer getNetSellableQuantity(String symbol,boolean holding){return null;}
+    @Override public Integer getNetSellableQuantity(String symbol, boolean holding) {
+        if (symbol == null || symbol.isBlank() || !config.isAuthenticated()) return null;
+        try {
+            if (holding) {
+                Map<String,String> p = base(); p.put("prd", "C");
+                JsonNode rows = call("Holdings", p);
+                if (rows == null || !rows.isArray()) return null;
+                for (JsonNode row : rows) {
+                    if (!"OK".equalsIgnoreCase(row.path("stat").asText("OK"))) return null;
+                    JsonNode symbols = row.path("exch_tsym");
+                    if (!symbols.isArray()) return null;
+                    boolean match = false;
+                    for (JsonNode item : symbols) {
+                        String tsym = item.path("tsym").asText("");
+                        if (symbol.equalsIgnoreCase(stripEquitySuffix(tsym))) { match = true; break; }
+                    }
+                    if (!match) continue;
+                    int btst = strictNonNegative(row, "btstqty");
+                    int hold = strictNonNegative(row, "holdqty");
+                    int unpledged = strictNonNegative(row, "unplgdqty");
+                    int beneficiary = strictNonNegative(row, "benqty");
+                    int dp = strictNonNegative(row, "dpqty");
+                    int used = strictNonNegative(row, "usedqty");
+                    if (btst < 0 || hold < 0 || unpledged < 0 || beneficiary < 0 || dp < 0 || used < 0) return null;
+                    return Math.max(0, btst + hold + unpledged + beneficiary + dp - used);
+                }
+                return 0; // Valid complete holdings snapshot, symbol absent.
+            }
+
+            JsonNode rows = call("PositionBook", base());
+            if (rows == null || !rows.isArray()) return null;
+            for (JsonNode row : rows) {
+                if (!"OK".equalsIgnoreCase(row.path("stat").asText("OK"))) return null;
+                if (!symbol.equalsIgnoreCase(stripEquitySuffix(row.path("tsym").asText("")))) continue;
+                String product = row.path("prd").asText(row.path("prarr").asText(""));
+                if (!product.isBlank() && !"I".equalsIgnoreCase(product)) continue;
+                int net = strictInt(row, "netqty");
+                int openSell = strictNonNegative(row, "opensellqty");
+                if (net == Integer.MIN_VALUE || openSell < 0) return null;
+                // A short/zero net position is never sellable as a long position.
+                return Math.max(0, net - openSell);
+            }
+            return 0; // Valid complete position snapshot, no matching MIS row.
+        } catch (Exception e) {
+            log.warn("[FlatTradeBroker] Sellable inventory unavailable for {} (holding={}): {}",
+                    symbol, holding, e.getMessage());
+            return null;
+        }
+    }
+
+    private int strictNonNegative(JsonNode row, String field) {
+        if (!row.hasNonNull(field)) return -1;
+        try {
+            int value = Integer.parseInt(row.get(field).asText());
+            return value >= 0 ? value : -1;
+        } catch (Exception e) { return -1; }
+    }
+
+    private int strictInt(JsonNode row, String field) {
+        if (!row.hasNonNull(field)) return Integer.MIN_VALUE;
+        try { return Integer.parseInt(row.get(field).asText()); }
+        catch (Exception e) { return Integer.MIN_VALUE; }
+    }
+
+    private String stripEquitySuffix(String symbol) {
+        return symbol != null && symbol.toUpperCase().endsWith("-EQ")
+                ? symbol.substring(0, symbol.length() - 3) : symbol;
+    }
     @Override public BrokerFunds getFunds(){
         try {JsonNode n=call("Limits",base());if(!ok(n))return null;
             double cash=n.path("cash").asDouble(0), payin=n.path("payin").asDouble(0), used=n.path("marginused").asDouble(0);
