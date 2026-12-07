@@ -114,6 +114,7 @@ public class HourlyTargetUpdateScheduler {
             }
             List<Position> intradayPositions = positionManager.getAllOpenPositions().stream()
                     .filter(p -> p.getPositionType() == INTRADAY)
+                    .filter(p -> !com.satyam.trading2.service.MomentumTrailingPolicy.isKiteMomentumExitOwned(p))
                     .filter(p -> !com.satyam.trading2.service.MomentumTrailingPolicy.isLivePolicyReady(
                             p, pendingOrderRepository, environment, brokerOrderRouter.supportsSellStopLossLimit(p), momentumTrailingStateRepository))
                     .filter(p -> !p.isExitProcessed())
