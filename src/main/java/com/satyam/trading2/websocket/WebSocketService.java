@@ -21,6 +21,9 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
@@ -56,6 +59,14 @@ public class WebSocketService {
     private volatile KiteTicker activeTicker;
     private final Set<Long> fullModeTokens = ConcurrentHashMap.newKeySet();
     private final Map<String, Long> lastExchangeTickTimestamp = new ConcurrentHashMap<>();
+    private final ThreadPoolExecutor nonProtectiveTickExecutor = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(5000),
+            runnable -> {
+                Thread thread = new Thread(runnable, "kite-non-protective-ticks");
+                thread.setDaemon(true);
+                return thread;
+            }, new ThreadPoolExecutor.CallerRunsPolicy());
+    private volatile long lastTickQueueWarningAt;
 
 
     public void startTicker(String apiKey, String accessToken) {
@@ -83,32 +94,45 @@ public class WebSocketService {
             final long batchArrivalNanos = System.nanoTime();
             Set<Object> outOfOrderTicks = Collections.newSetFromMap(new IdentityHashMap<>());
 
-            // Protective trailing gets first access to every tick in this broker
-            // batch, in list order, before strategy/candle/dashboard work.
+            // Highest priority: process every delivered tick for open positions
+            // before any candle, dashboard, ATR or strategy work.
             for (var tick : ticks) {
                 Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
                 if (instrument == null || instrument.getTradingSymbol() == null) continue;
                 String symbol = instrument.getTradingSymbol();
                 double price = tick.getLastTradedPrice();
                 if (!Double.isFinite(price) || price <= 0) continue;
+
+                long sourceTimestampMillis = System.currentTimeMillis();
                 java.util.Date exchangeTimestamp = tick.getTickTimestamp();
                 if (fullModeTokens.contains(tick.getInstrumentToken()) && exchangeTimestamp != null) {
                     long exchangeMillis = exchangeTimestamp.getTime();
                     Long previousExchangeMillis = lastExchangeTickTimestamp.get(symbol);
                     if (previousExchangeMillis != null && exchangeMillis < previousExchangeMillis) {
                         outOfOrderTicks.add(tick);
-                        log.warn("[KiteTick] Ignoring out-of-order exchange tick symbol={} tickTime={} lastAcceptedTime={}",
+                        log.warn("[KiteTick] Out-of-order tick ignored for trailing symbol={} tickTime={} lastAcceptedTime={}",
                                 symbol, exchangeTimestamp, new java.util.Date(previousExchangeMillis));
                         continue;
                     }
                     lastExchangeTickTimestamp.merge(symbol, exchangeMillis, Math::max);
+                    sourceTimestampMillis = exchangeMillis;
                     long deliveryDelayMs = System.currentTimeMillis() - exchangeMillis;
                     if (deliveryDelayMs > 1500L) {
-                        log.warn("[KiteTick] delayed exchange tick symbol={} deliveryDelayMs={} exchangeTime={}",
+                        log.warn("[KiteTick] Delayed exchange tick symbol={} deliveryDelayMs={} exchangeTime={}",
                                 symbol, deliveryDelayMs, exchangeTimestamp);
                     }
+                    if (deliveryDelayMs > 5000L) {
+                        // Preserve the stale source timestamp so the trailing manager
+                        // sees a feed gap instead of treating this old tick as fresh.
+                        LatestPriceHelper.updatePrice(symbol, price, exchangeMillis);
+                        outOfOrderTicks.add(tick);
+                        log.error("[KiteTick] Stale exchange tick rejected for trailing symbol={} delayMs={}",
+                                symbol, deliveryDelayMs);
+                        continue;
+                    }
                 }
-                LatestPriceHelper.updatePrice(symbol, price);
+
+                LatestPriceHelper.updatePrice(symbol, price, sourceTimestampMillis);
                 long started = System.nanoTime();
                 momentumTrailingExitService.onPriceTick(symbol, price);
                 long processingMs = (System.nanoTime() - started) / 1_000_000L;
@@ -119,50 +143,20 @@ public class WebSocketService {
                 }
             }
 
-            // Entries/strategy evaluation stop under kill switch, but protective
-            // trailing state continues receiving ticks for already-open positions.
-            if (killSwitchService.isActive()) {
-                for (var tick : ticks) {
-                    Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
-                    if (instrument != null && instrument.getTradingSymbol() != null)
-                        updatePriceEverywhere(instrument.getTradingSymbol(), tick.getLastTradedPrice());
-                }
-                return;
-            }
-
-            // Non-protective processing starts only after every tick in this batch
-            // has been delivered to the trailing state machine.
+            boolean killSwitchActive = killSwitchService.isActive();
+            // The remaining work is serialized on a dedicated worker. The queue is
+            // bounded; CallerRunsPolicy applies backpressure rather than dropping a
+            // tick task if the worker falls behind. Trailing has already seen the batch.
             for (var tick : ticks) {
                 if (outOfOrderTicks.contains(tick)) continue;
-                Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
-                if (instrument == null || instrument.getTradingSymbol() == null) continue;
-                String symbol = instrument.getTradingSymbol();
-                Nifty500Stocks.tradingSymbols.add(symbol);
-                double price = tick.getLastTradedPrice();
-                long volume = tick.getVolumeTradedToday();
-                try {
-                    updatePriceEverywhere(symbol, price);
-                    candleAggregator.onTick(symbol, price, volume);
-                    if (isSymbolExitedToday(symbol) || isRejectedToday(symbol)) continue;
-                    checkATRTargetForSymbol(symbol, price);
-                    if (!orderExecutionService.isMisEnabledAtWebSocket()
-                            && !orderExecutionService.isCncEnabledAtWebSocket()) continue;
-                    long nowMs = System.currentTimeMillis();
-                    Long lastEval = lastStrategyEvalMs.get(symbol);
-                    if (lastEval != null && nowMs - lastEval < STRATEGY_EVAL_INTERVAL_MS) continue;
-                    lastStrategyEvalMs.put(symbol, nowMs);
-                    MarketContext ctx = marketContextBuilder.build(symbol, tick);
-                    if (ctx == null) continue;
-                    List<TradeSignal> signals = strategyEngine.evaluate(ctx);
-                    if (signals != null && !signals.isEmpty()) {
-                        for (TradeSignal signal : signals) {
-                            if (!orderExecutionService.isSignalProductEnabledAtWebSocket(signal)) continue;
-                            orderExecutionService.execute(signal, ctx);
-                        }
-                    }
-                } catch (Exception e) {
-                    log.debug("Error processing tick for {}: {}", symbol, e.getMessage());
-                }
+                nonProtectiveTickExecutor.execute(() -> processNonProtectiveTick(tick, killSwitchActive));
+            }
+            int queued = nonProtectiveTickExecutor.getQueue().size();
+            long now = System.currentTimeMillis();
+            if (queued > 1000 && now - lastTickQueueWarningAt > 5000L) {
+                lastTickQueueWarningAt = now;
+                log.warn("[KiteTick] Non-protective processing backlog queueDepth={} activeWorkers={}; trailing path remains prioritized",
+                        queued, nonProtectiveTickExecutor.getActiveCount());
             }
         });
 
@@ -170,6 +164,44 @@ public class WebSocketService {
         ticker.setMaximumRetries(10);
         ticker.setMaximumRetryInterval(30);
         ticker.connect();
+    }
+
+    private void processNonProtectiveTick(com.zerodhatech.models.Tick tick, boolean killSwitchActive) {
+        Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
+        if (instrument == null || instrument.getTradingSymbol() == null) return;
+        String symbol = instrument.getTradingSymbol();
+        double price = tick.getLastTradedPrice();
+        if (!Double.isFinite(price) || price <= 0) return;
+        if (killSwitchActive) {
+            updatePriceEverywhere(symbol, price);
+            return;
+        }
+
+        Nifty500Stocks.tradingSymbols.add(symbol);
+        long volume = tick.getVolumeTradedToday();
+        try {
+            updatePriceEverywhere(symbol, price);
+            candleAggregator.onTick(symbol, price, volume);
+            if (isSymbolExitedToday(symbol) || isRejectedToday(symbol)) return;
+            checkATRTargetForSymbol(symbol, price);
+            if (!orderExecutionService.isMisEnabledAtWebSocket()
+                    && !orderExecutionService.isCncEnabledAtWebSocket()) return;
+            long nowMs = System.currentTimeMillis();
+            Long lastEval = lastStrategyEvalMs.get(symbol);
+            if (lastEval != null && nowMs - lastEval < STRATEGY_EVAL_INTERVAL_MS) return;
+            lastStrategyEvalMs.put(symbol, nowMs);
+            MarketContext ctx = marketContextBuilder.build(symbol, tick);
+            if (ctx == null) return;
+            List<TradeSignal> signals = strategyEngine.evaluate(ctx);
+            if (signals != null && !signals.isEmpty()) {
+                for (TradeSignal signal : signals) {
+                    if (!orderExecutionService.isSignalProductEnabledAtWebSocket(signal)) continue;
+                    orderExecutionService.execute(signal, ctx);
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Error processing tick for {}: {}", symbol, e.getMessage());
+        }
     }
 
     /**
