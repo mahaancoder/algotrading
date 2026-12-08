@@ -193,37 +193,6 @@ public class MomentumTrailingExitService {
         }
     }
 
-    /**
-     * A late/out-of-order exchange tick must never trigger an exit using an old
-     * low price. However, if the position is already activated, an older tick
-     * that contains a genuinely higher high-water mark can still safely tighten
-     * the trailing level. This method only raises protection; it never activates
-     * trailing and never triggers an exit.
-     */
-    public void onOutOfOrderHighTick(String symbol, double ltp) {
-        if (!enabled || symbol == null || !Double.isFinite(ltp) || ltp <= 0
-                || !MomentumTrailingPolicy.isStateStoreWritable(environment)) return;
-        String today = LocalDate.now(ZONE).toString();
-        for (Position position : positionManager.getPositionsForSymbol(symbol).values()) {
-            try {
-                if (position == null || !position.isOpen()
-                        || position.getPositionType() != Position.PositionType.INTRADAY
-                        || !brokerOrderRouter.isKite(position)
-                        || !MomentumTrailingPolicy.isManagedPosition(position, pendingOrderRepository)) continue;
-                MomentumTrailingState state = getOrCreateState(position, today);
-                synchronized (state) {
-                    if (!today.equals(state.getTradingDate()) || !state.isActivated()
-                            || state.isExitTriggered() || state.isEodExitRequested()
-                            || state.isFeedGapObserved() || ltp <= state.getHighWaterMark()) continue;
-                    updateTrailingLevels(state, position, ltp);
-                }
-            } catch (Exception e) {
-                log.warn("[MomentumTrailing] Could not apply delayed high-water update for {}: {}",
-                        symbol, e.getMessage());
-            }
-        }
-    }
-
     @Scheduled(fixedDelayString = "${momentum.trailing.poll-ms:1000}")
     public void manageMomentumPositions() {
         if (!enabled) {
