@@ -59,6 +59,7 @@ public class WebSocketService {
     private volatile KiteTicker activeTicker;
     private final Set<Long> fullModeTokens = ConcurrentHashMap.newKeySet();
     private final Map<String, Long> lastExchangeTickTimestamp = new ConcurrentHashMap<>();
+    private final Set<String> missingFullTickTimestampWarnings = ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor nonProtectiveTickExecutor = new ThreadPoolExecutor(
             1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(5000),
             runnable -> {
@@ -89,6 +90,7 @@ public class WebSocketService {
         ticker.setOnConnectedListener(() -> {
             fullModeTokens.clear();
             lastExchangeTickTimestamp.clear();
+            missingFullTickTimestampWarnings.clear();
             System.out.println("✅ WebSocket Connected!");
 
             ArrayList<Long> tokens =
@@ -118,7 +120,14 @@ public class WebSocketService {
 
                 long sourceTimestampMillis = System.currentTimeMillis();
                 java.util.Date exchangeTimestamp = tick.getTickTimestamp();
+                if (fullModeTokens.contains(tick.getInstrumentToken()) && exchangeTimestamp == null) {
+                    if (missingFullTickTimestampWarnings.add(symbol)) {
+                        log.warn("[KiteTick] FULL mode tick has no exchange timestamp for active position symbol={}; using local arrival time until feed metadata is available",
+                                symbol);
+                    }
+                }
                 if (fullModeTokens.contains(tick.getInstrumentToken()) && exchangeTimestamp != null) {
+                    missingFullTickTimestampWarnings.remove(symbol);
                     long exchangeMillis = exchangeTimestamp.getTime();
                     Long previousExchangeMillis = lastExchangeTickTimestamp.get(symbol);
                     if (previousExchangeMillis != null && exchangeMillis < previousExchangeMillis) {
@@ -259,7 +268,10 @@ public class WebSocketService {
             fullModeTokens.removeAll(restoreQuote);
             for (Long token : restoreQuote) {
                 Instrument instrument = Nifty500Stocks.Nifty500tokenToInstrument.get(token);
-                if (instrument != null) lastExchangeTickTimestamp.remove(instrument.getTradingSymbol());
+                if (instrument != null) {
+                    lastExchangeTickTimestamp.remove(instrument.getTradingSymbol());
+                    missingFullTickTimestampWarnings.remove(instrument.getTradingSymbol());
+                }
             }
             log.debug("[KiteTick] Restored QUOTE mode for {} inactive position symbols", restoreQuote.size());
         }
