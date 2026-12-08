@@ -144,6 +144,7 @@ public class RelativeStrengthService {
             Date fromDate = cal.getTime();
             
             // Get historical data
+            rateLimiter.acquire("historicalData.relativeStrength");
             HistoricalData historicalData = kiteConnect.getHistoricalData(
                     fromDate,
                     toDate,
@@ -153,6 +154,7 @@ public class RelativeStrengthService {
                     false
             );
             
+            rateLimiter.recordSuccessfulResponse();
             if (historicalData == null || historicalData.dataArrayList == null || 
                 historicalData.dataArrayList.size() < 6) { // Need at least 6 days (5 days + current)
                 return null;
@@ -172,6 +174,11 @@ public class RelativeStrengthService {
             return returnPct;
             
         } catch (KiteException | IOException e) {
+            if (e.getMessage() != null && (e.getMessage().contains("429")
+                    || e.getMessage().toLowerCase(java.util.Locale.ROOT).contains("rate limit")
+                    || e.getMessage().toLowerCase(java.util.Locale.ROOT).contains("too many requests"))) {
+                rateLimiter.tripCircuitBreaker(15000L);
+            }
             // Silently ignore errors (too noisy to log for every stock)
             return null;
         }

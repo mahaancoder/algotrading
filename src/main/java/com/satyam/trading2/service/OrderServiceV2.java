@@ -643,8 +643,11 @@ public class OrderServiceV2 {
                 query.append("i=").append(encodeKiteQueryValue(symbols.get(i)));
             }
             String url = kiteConfig.getBaseUrl() + "/quote?" + query;
+            rateLimiter.acquire("quote.yesterdayHigh");
             HttpRequest request = HttpRequest.newBuilder().uri(URI.create(url)).header("X-Kite-Version", "3").header("Authorization", kiteConfig.getAuthHeader()).GET().build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) { rateLimiter.tripCircuitBreaker(15000L); return result; }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) return result;
 
             JsonNode json = objectMapper.readTree(response.body());
             if (!"success".equals(json.get("status").asText())) {
@@ -684,6 +687,7 @@ public class OrderServiceV2 {
             }
 
             String url = kiteConfig.getBaseUrl() + "/quote?" + query;
+            rateLimiter.acquire("quote.instrumentData");
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .header("X-Kite-Version", "3")
@@ -692,6 +696,8 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) { rateLimiter.tripCircuitBreaker(15000L); return result; }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) return result;
             JsonNode json = objectMapper.readTree(response.body());
 
             if (!"success".equals(json.get("status").asText())) {
@@ -1149,6 +1155,7 @@ public class OrderServiceV2 {
         List<Instrument> instruments = new ArrayList<>();
         try {
 
+            rateLimiter.acquire("instruments.download");
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(kiteConfig.getBaseUrl() + "/instruments"))
                     .header("X-Kite-Version", "3")
@@ -1157,6 +1164,8 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) { rateLimiter.tripCircuitBreaker(15000L); return instruments; }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) return instruments;
 
             // The response is in CSV format, not JSON
             // Parse CSV using OpenCSV library

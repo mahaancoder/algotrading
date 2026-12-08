@@ -5,24 +5,50 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.EnumMap;
+import java.util.Map;
 
-/** Shared account-wide Kite REST limiter with bounded 429 backoff. */
+/**
+ * Kite's documented endpoint-specific rate limits, enforced centrally across
+ * all application threads and both REST/SDK callers:
+ * quote 1/s, historical candles 3/s, other endpoints 10/s, order placement
+ * 10/s and 400/min. Slight safety margins are applied to non-quote buckets.
+ * A 429 applies a bounded account-wide cooldown. No order is retried here.
+ */
 @Slf4j
 @Component
 public class RateLimiter {
-    private static final int MAX_REQUESTS_PER_SECOND = 8;
-    private static final int MAX_REQUESTS_PER_MINUTE = 350;
+    private enum Bucket {
+        QUOTE(1, 0),
+        HISTORICAL(3, 0),
+        ORDER_PLACE(9, 350),
+        OTHER(9, 0);
+
+        final int perSecond;
+        final int perMinute;
+        Bucket(int perSecond, int perMinute) {
+            this.perSecond = perSecond;
+            this.perMinute = perMinute;
+        }
+    }
+
     private static final long SECOND_WINDOW_MS = 1000L;
     private static final long MINUTE_WINDOW_MS = 60000L;
-    private static final long BASE_429_BACKOFF_MS = 5000L;
+    private static final long BASE_429_BACKOFF_MS = 10000L;
     private static final long MAX_429_BACKOFF_MS = 30000L;
 
-    private final Deque<Long> requestTimestamps = new ArrayDeque<>();
+    private final Map<Bucket, Deque<Long>> requests = new EnumMap<>(Bucket.class);
     private long circuitBreakerUntil;
     private int consecutive429;
     private long totalRequests, throttledRequests, circuitBreakerTrips;
 
+    public RateLimiter() {
+        for (Bucket bucket : Bucket.values()) requests.put(bucket, new ArrayDeque<>());
+    }
+
     public synchronized void acquire(String apiName) {
+        Bucket bucket = bucketFor(apiName);
+        Deque<Long> timestamps = requests.get(bucket);
         while (true) {
             long now = System.currentTimeMillis();
             long cooldown = circuitBreakerUntil - now;
@@ -30,22 +56,35 @@ public class RateLimiter {
                 waitFor(cooldown, apiName, "Kite 429 cooldown");
                 continue;
             }
-            cleanup(now);
-            long sec = count(now, SECOND_WINDOW_MS), min = count(now, MINUTE_WINDOW_MS);
-            if (sec < MAX_REQUESTS_PER_SECOND && min < MAX_REQUESTS_PER_MINUTE) {
-                requestTimestamps.addLast(now);
+            cleanup(timestamps, now);
+            long sec = count(timestamps, now, SECOND_WINDOW_MS);
+            long min = bucket.perMinute > 0 ? count(timestamps, now, MINUTE_WINDOW_MS) : 0;
+            boolean secondLimited = sec >= bucket.perSecond;
+            boolean minuteLimited = bucket.perMinute > 0 && min >= bucket.perMinute;
+            if (!secondLimited && !minuteLimited) {
+                timestamps.addLast(now);
                 totalRequests++;
                 return;
             }
-            long waitSec = sec >= MAX_REQUESTS_PER_SECOND ? untilOldestExpires(now, SECOND_WINDOW_MS) : 0;
-            long waitMin = min >= MAX_REQUESTS_PER_MINUTE ? untilOldestExpires(now, MINUTE_WINDOW_MS) : 0;
+            long waitSec = secondLimited ? untilOldestExpires(timestamps, now, SECOND_WINDOW_MS) : 0L;
+            long waitMin = minuteLimited ? untilOldestExpires(timestamps, now, MINUTE_WINDOW_MS) : 0L;
             throttledRequests++;
-            waitFor(Math.max(1L, Math.max(waitSec, waitMin) + 10L), apiName, "rolling-window throttle");
+            waitFor(Math.max(1L, Math.max(waitSec, waitMin) + 10L), apiName,
+                    bucket.name() + " endpoint quota");
         }
     }
 
+    private Bucket bucketFor(String apiName) {
+        String name = apiName == null ? "" : apiName.toLowerCase(java.util.Locale.ROOT);
+        if (name.contains("historical")) return Bucket.HISTORICAL;
+        if (name.contains("quote") || name.contains("previousclose")
+                || name.contains("circuitlimit")) return Bucket.QUOTE;
+        if (name.contains("placeorder") || name.contains("orderplacement")) return Bucket.ORDER_PLACE;
+        return Bucket.OTHER;
+    }
+
     private void waitFor(long millis, String apiName, String reason) {
-        log.debug("[KiteRateLimiter] waitMs={} endpoint={} reason={}", millis, apiName, reason);
+        log.debug("[KiteRateLimiter] waitMs={} endpoint={} bucketReason={}", millis, apiName, reason);
         try { wait(millis); }
         catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -53,19 +92,19 @@ public class RateLimiter {
         }
     }
 
-    private void cleanup(long now) {
-        while (!requestTimestamps.isEmpty() && now - requestTimestamps.peekFirst() >= MINUTE_WINDOW_MS)
-            requestTimestamps.removeFirst();
+    private void cleanup(Deque<Long> timestamps, long now) {
+        while (!timestamps.isEmpty() && now - timestamps.peekFirst() >= MINUTE_WINDOW_MS)
+            timestamps.removeFirst();
     }
 
-    private long count(long now, long window) {
+    private long count(Deque<Long> timestamps, long now, long window) {
         long result = 0;
-        for (Long timestamp : requestTimestamps) if (now - timestamp < window) result++;
+        for (Long timestamp : timestamps) if (now - timestamp < window) result++;
         return result;
     }
 
-    private long untilOldestExpires(long now, long window) {
-        for (Long timestamp : requestTimestamps)
+    private long untilOldestExpires(Deque<Long> timestamps, long now, long window) {
+        for (Long timestamp : timestamps)
             if (now - timestamp < window) return Math.max(1L, timestamp + window - now);
         return 1L;
     }
@@ -75,40 +114,47 @@ public class RateLimiter {
     public synchronized void tripCircuitBreaker(long retryAfterMillis) {
         consecutive429 = Math.min(8, consecutive429 + 1);
         long exponential = Math.min(MAX_429_BACKOFF_MS,
-                BASE_429_BACKOFF_MS * (1L << Math.min(consecutive429 - 1, 3)));
+                BASE_429_BACKOFF_MS * (1L << Math.min(consecutive429 - 1, 2)));
         long cooldown = Math.min(MAX_429_BACKOFF_MS, Math.max(exponential, retryAfterMillis));
         circuitBreakerUntil = Math.max(circuitBreakerUntil, System.currentTimeMillis() + cooldown);
         circuitBreakerTrips++;
-        log.warn("[KiteRateLimiter] 429/rate-limit response; pausing new requests {}ms (consecutive={})",
+        log.warn("[KiteRateLimiter] 429/rate-limit response; pausing new REST/SDK requests {}ms (consecutive={})",
                 cooldown, consecutive429);
         notifyAll();
     }
 
     public synchronized void recordSuccessfulResponse() { consecutive429 = 0; }
     public synchronized boolean isCircuitBreakerActive() { return System.currentTimeMillis() < circuitBreakerUntil; }
-    public synchronized long getCircuitBreakerRemainingMs() { return Math.max(0, circuitBreakerUntil - System.currentTimeMillis()); }
+    public synchronized long getCircuitBreakerRemainingMs() { return Math.max(0L, circuitBreakerUntil - System.currentTimeMillis()); }
 
     public synchronized int getCurrentWindowSize() {
-        long now = System.currentTimeMillis(); cleanup(now); return (int) count(now, SECOND_WINDOW_MS);
+        long now = System.currentTimeMillis();
+        return requests.values().stream().mapToInt(q -> (int) count(q, now, SECOND_WINDOW_MS)).sum();
     }
+
     public synchronized int getCurrentMinuteWindowSize() {
-        long now = System.currentTimeMillis(); cleanup(now); return (int) count(now, MINUTE_WINDOW_MS);
+        long now = System.currentTimeMillis();
+        return requests.values().stream().mapToInt(q -> (int) count(q, now, MINUTE_WINDOW_MS)).sum();
     }
+
     public synchronized int getTotalRequests() { return (int) Math.min(Integer.MAX_VALUE, totalRequests); }
     public synchronized int getThrottledRequests() { return (int) Math.min(Integer.MAX_VALUE, throttledRequests); }
     public synchronized int getCircuitBreakerTrips() { return (int) Math.min(Integer.MAX_VALUE, circuitBreakerTrips); }
 
     public synchronized void resetCounters() {
         totalRequests = throttledRequests = circuitBreakerTrips = 0;
-        consecutive429 = 0; circuitBreakerUntil = 0; requestTimestamps.clear(); notifyAll();
+        consecutive429 = 0;
+        circuitBreakerUntil = 0;
+        requests.values().forEach(Deque::clear);
+        notifyAll();
     }
 
     public synchronized String getStats() {
         long now = System.currentTimeMillis();
-        return String.format("KiteRateLimiter: total=%d throttled=%d 429Trips=%d current=%d/%d sec %d/%d min cooldownMs=%d",
+        return String.format("KiteRateLimiter: total=%d throttled=%d 429Trips=%d perBucket=%s cooldownMs=%d",
                 totalRequests, throttledRequests, circuitBreakerTrips,
-                count(now, SECOND_WINDOW_MS), MAX_REQUESTS_PER_SECOND,
-                count(now, MINUTE_WINDOW_MS), MAX_REQUESTS_PER_MINUTE,
+                requests.entrySet().stream().collect(java.util.stream.Collectors.toMap(
+                        e -> e.getKey().name(), e -> count(e.getValue(), now, SECOND_WINDOW_MS))),
                 getCircuitBreakerRemainingMs());
     }
 }

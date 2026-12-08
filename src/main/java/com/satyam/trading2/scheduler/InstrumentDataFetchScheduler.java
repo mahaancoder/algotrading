@@ -298,6 +298,7 @@ public class InstrumentDataFetchScheduler {
                     Thread.sleep(200); // 200ms delay every 3 stocks
                 }
 
+                rateLimiter.acquire("historicalData.openingRange");
                 HistoricalData historicalData = kiteConnect.getHistoricalData(
                         fromDate,
                         toDate,
@@ -307,6 +308,7 @@ public class InstrumentDataFetchScheduler {
                         false
                 );
 
+                rateLimiter.recordSuccessfulResponse();
                 if (historicalData == null || historicalData.dataArrayList == null || historicalData.dataArrayList.isEmpty()) {
                     failureCount++;
                     if (noDataSymbols.size() < 10) {
@@ -358,6 +360,11 @@ public class InstrumentDataFetchScheduler {
                 }
 
             } catch (KiteException e) {
+                if (e.getMessage() != null && (e.getMessage().contains("429")
+                        || e.getMessage().toLowerCase(java.util.Locale.ROOT).contains("rate limit")
+                        || e.getMessage().toLowerCase(java.util.Locale.ROOT).contains("too many requests"))) {
+                    rateLimiter.tripCircuitBreaker(15000L);
+                }
                 failureCount++;
                 if (failedSymbols.size() < 10) {
                     failedSymbols.add(symbol + " (KiteEx: " + e.getMessage() + ")");
