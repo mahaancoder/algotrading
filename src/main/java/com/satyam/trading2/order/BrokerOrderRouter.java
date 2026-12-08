@@ -128,6 +128,23 @@ public class BrokerOrderRouter {
     }
 
     /** Mirrors KiteBroker.mapKiteStatus so snapshot lookups map identically. */
+    private long parseKiteOrderTimestampMillis(String timestamp) {
+        if (timestamp == null || timestamp.trim().isEmpty()) return -1L;
+        java.time.format.DateTimeFormatter[] formats = {
+                java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+                java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")
+        };
+        for (java.time.format.DateTimeFormatter format : formats) {
+            try {
+                return java.time.LocalDateTime.parse(timestamp, format)
+                        .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+            } catch (java.time.format.DateTimeParseException ignored) {
+                // Try Kite's alternate timestamp format.
+            }
+        }
+        return -1L;
+    }
+
     private BrokerOrderStatus mapKiteStatus(String kiteStatus, Integer filledQty, Integer totalQty) {
         if (kiteStatus == null) return null;
         switch (kiteStatus) {
@@ -620,12 +637,12 @@ public class BrokerOrderRouter {
                     return false;
                 }
                 if (tracked == null) {
-                    java.util.Date orderTime = brokerOrder.getOrderTimestamp();
+                    long orderTimeMillis = parseKiteOrderTimestampMillis(brokerOrder.getOrderTimestamp());
                     long positionCreatedAt = requestedPosition.getCreatedAt();
                     long lastLocalUpdate = requestedPosition.getUpdatedAt();
-                    if (orderTime == null || positionCreatedAt <= 0 || lastLocalUpdate <= 0
-                            || (orderTime.getTime() >= positionCreatedAt
-                                && orderTime.getTime() > lastLocalUpdate)) {
+                    if (orderTimeMillis <= 0 || positionCreatedAt <= 0 || lastLocalUpdate <= 0
+                            || (orderTimeMillis >= positionCreatedAt
+                                && orderTimeMillis > lastLocalUpdate)) {
                         System.err.println("[BrokerOrderRouter] Manual/untracked SELL " + brokerOrderId
                                 + " may not be reconciled into " + symbol + " position state; refusing another SELL.");
                         return false;
