@@ -65,7 +65,20 @@ public class WebSocketService {
                 Thread thread = new Thread(runnable, "kite-non-protective-ticks");
                 thread.setDaemon(true);
                 return thread;
-            }, new ThreadPoolExecutor.CallerRunsPolicy());
+            }, (runnable, executor) -> {
+                if (executor.isShutdown()) {
+                    throw new java.util.concurrent.RejectedExecutionException("Kite tick worker is shutting down");
+                }
+                try {
+                    // Block the producer until queue capacity is available. Unlike
+                    // CallerRunsPolicy this preserves FIFO processing order under load.
+                    executor.getQueue().put(runnable);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new java.util.concurrent.RejectedExecutionException(
+                            "Interrupted while applying Kite tick backpressure", e);
+                }
+            });
     private volatile long lastTickQueueWarningAt;
 
 
@@ -172,7 +185,7 @@ public class WebSocketService {
         String symbol = instrument.getTradingSymbol();
         double price = tick.getLastTradedPrice();
         if (!Double.isFinite(price) || price <= 0) return;
-        if (killSwitchActive) {
+        if (killSwitchActive || killSwitchService.isActive()) {
             updatePriceEverywhere(symbol, price);
             return;
         }
