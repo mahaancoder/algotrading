@@ -230,6 +230,7 @@ public class WebSocketService {
         Set<Long> desired = new java.util.HashSet<>();
         for (Position position : positionManager.getAllOpenPositions()) {
             if (position == null || !position.isOpen() || position.isExitProcessed()
+                    || position.getSymbol() == null
                     || position.getPositionType() != Position.PositionType.INTRADAY
                     || (position.getBroker() != null && !"KITE".equalsIgnoreCase(position.getBroker()))) {
                 continue;

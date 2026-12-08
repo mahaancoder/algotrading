@@ -293,11 +293,6 @@ public class InstrumentDataFetchScheduler {
             }
 
             try {
-                // ===== RATE LIMITING: Add small delay every 3 requests to avoid hitting API limits =====
-                if (processedCount % 3 == 0) {
-                    Thread.sleep(200); // 200ms delay every 3 stocks
-                }
-
                 rateLimiter.acquire("historicalData.openingRange");
                 HistoricalData historicalData = kiteConnect.getHistoricalData(
                         fromDate,
