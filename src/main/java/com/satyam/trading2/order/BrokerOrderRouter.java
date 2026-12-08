@@ -622,10 +622,12 @@ public class BrokerOrderRouter {
                 if (tracked == null) {
                     java.util.Date orderTime = brokerOrder.getOrderTimestamp();
                     long positionCreatedAt = requestedPosition.getCreatedAt();
-                    if (orderTime == null || positionCreatedAt <= 0
-                            || orderTime.getTime() >= positionCreatedAt) {
+                    long lastLocalUpdate = requestedPosition.getUpdatedAt();
+                    if (orderTime == null || positionCreatedAt <= 0 || lastLocalUpdate <= 0
+                            || (orderTime.getTime() >= positionCreatedAt
+                                && orderTime.getTime() > lastLocalUpdate)) {
                         System.err.println("[BrokerOrderRouter] Manual/untracked SELL " + brokerOrderId
-                                + " may have changed " + symbol + " inventory; reconcile before another SELL.");
+                                + " may not be reconciled into " + symbol + " position state; refusing another SELL.");
                         return false;
                     }
                 }
