@@ -122,8 +122,11 @@ public class WebSocketService {
                     long exchangeMillis = exchangeTimestamp.getTime();
                     Long previousExchangeMillis = lastExchangeTickTimestamp.get(symbol);
                     if (previousExchangeMillis != null && exchangeMillis < previousExchangeMillis) {
+                        // Do not let an old low trigger an exit, but preserve a
+                        // higher historical peak for an already-activated trail.
+                        momentumTrailingExitService.onOutOfOrderHighTick(symbol, price);
                         outOfOrderTicks.add(tick);
-                        log.warn("[KiteTick] Out-of-order tick ignored for trailing symbol={} tickTime={} lastAcceptedTime={}",
+                        log.warn("[KiteTick] Out-of-order tick ignored for exit evaluation symbol={} tickTime={} lastAcceptedTime={}",
                                 symbol, exchangeTimestamp, new java.util.Date(previousExchangeMillis));
                         continue;
                     }
