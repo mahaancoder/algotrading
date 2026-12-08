@@ -4,6 +4,7 @@ import com.zerodhatech.kiteconnect.KiteConnect;
 import com.zerodhatech.kiteconnect.kitehttp.exceptions.KiteException;
 import com.zerodhatech.models.HistoricalData;
 import com.satyam.trading2.config.KiteConfig;
+import com.satyam.trading2.infrastructure.ratelimit.RateLimiter;
 import com.satyam.trading2.datamodel.Nifty500Stocks;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class RelativeStrengthService {
 
     private final KiteConfig kiteConfig;
+    private final RateLimiter rateLimiter;
     
     // Nifty 50 instrument token (from NSE)
     private static final String NIFTY_50_TOKEN = "256265"; // Nifty 50 index token

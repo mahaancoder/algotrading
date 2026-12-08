@@ -4,6 +4,7 @@ import com.zerodhatech.kiteconnect.KiteConnect;
 import com.zerodhatech.kiteconnect.kitehttp.exceptions.KiteException;
 import com.zerodhatech.models.HistoricalData;
 import com.satyam.trading2.config.KiteConfig;
+import com.satyam.trading2.infrastructure.ratelimit.RateLimiter;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +29,7 @@ import static com.satyam.trading2.datamodel.Nifty500Stocks.instrumentTokenMap;
 public class EMAService {
 
     private final KiteConfig kiteConfig;
+    private final RateLimiter rateLimiter;
 
     // Cache: symbol -> EMAData (20 EMA, 50 EMA, current price)
     private final Map<String, EMAData> emaCache = new ConcurrentHashMap<>();

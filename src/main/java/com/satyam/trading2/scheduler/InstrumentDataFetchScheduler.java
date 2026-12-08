@@ -1,6 +1,7 @@
 package com.satyam.trading2.scheduler;
 
 import com.satyam.trading2.config.KiteConfig;
+import com.satyam.trading2.infrastructure.ratelimit.RateLimiter;
 import com.satyam.trading2.datamodel.Instrument;
 import com.satyam.trading2.datamodel.Nifty500Stocks;
 import com.satyam.trading2.service.*;
@@ -30,6 +31,7 @@ public class InstrumentDataFetchScheduler {
     private final MarketContextBuilder marketContextBuilder;
     private final StockSelectionService stockSelectionService;
     private final KiteConfig kiteConfig;
+    private final RateLimiter rateLimiter;
 
 
     @Scheduled(cron = "0 03 09 * * MON-FRI", zone = "Asia/Kolkata")
