@@ -22,18 +22,10 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * BrokerOrderRouter — shared, broker-aware order placement/cancellation used by
- * the background schedulers (TrailingStop, ConvertOrSell, HoldingsTargetSet).
- *
- * The buy for a Shoonya/INDstocks position is routed to that broker, so the
- * corresponding target/exit sell must go to the SAME broker — not Kite.
- * OrderServiceV2 is Kite-only, so KITE positions keep using it (preserving its
- * update-target dedup logic); non-KITE positions route through BrokerRouter so
- * the sell lands at the owning broker AND its fill event matches the
- * PendingOrder keyed by (broker, brokerOrderId).
- *
- * This mirrors the private helpers in OrderCompletionProcessor so scheduler code
- * does not have to be triplicated.
+ * Kite-only order placement/cancellation guard used by trailing and target
+ * schedulers. Every SELL is authorized against fresh Kite inventory and the
+ * broker order book. Non-Kite SELL execution intentionally fails closed in this
+ * phase; other broker integrations are out of scope.
  */
 @Component
 @RequiredArgsConstructor
