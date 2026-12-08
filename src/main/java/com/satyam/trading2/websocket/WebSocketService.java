@@ -63,6 +63,8 @@ public class WebSocketService {
         KiteTicker ticker = new KiteTicker(accessToken, apiKey);
 
         ticker.setOnConnectedListener(() -> {
+            fullModeTokens.clear();
+            lastExchangeTickTimestamp.clear();
             System.out.println("✅ WebSocket Connected!");
 
             ArrayList<Long> tokens =
@@ -179,7 +181,7 @@ public class WebSocketService {
     @Scheduled(fixedDelay = 1000L)
     public void refreshTrailingTickModes() {
         KiteTicker ticker = activeTicker;
-        if (ticker == null) return;
+        if (ticker == null || !ticker.isConnectionOpen()) return;
         Set<Long> desired = new java.util.HashSet<>();
         for (Position position : positionManager.getAllOpenPositions()) {
             if (position == null || !position.isOpen() || position.isExitProcessed()
