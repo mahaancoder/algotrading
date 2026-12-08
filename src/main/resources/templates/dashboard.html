@@ -277,8 +277,12 @@
 <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
         <h3 style="margin-bottom:0;">Broker Funds &amp; Usage</h3>
-        <button id="refreshMarginsBtn" class="reserved-btn secondary" onclick="forceRefreshMargins()">↻ Refresh Margins</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="refreshPositionsBtn" class="reserved-btn secondary" onclick="forceRefreshPositions()">↻ Refresh Positions</button>
+            <button id="refreshMarginsBtn" class="reserved-btn secondary" onclick="forceRefreshMargins()">↻ Refresh Margins</button>
+        </div>
     </div>
+    <div id="positionRefreshStatus" class="small" style="margin-bottom:4px;"></div>
     <div id="marginRefreshStatus" class="small" style="margin-bottom:8px;"></div>
     <div class="broker-pnl-grid" id="brokerFundsCards"></div>
 </div>
@@ -729,6 +733,24 @@
         }
     }
     loadMomentumTrailingFeatureStatus();
+
+    async function forceRefreshPositions(){
+        const btn=document.getElementById("refreshPositionsBtn");
+        const status=document.getElementById("positionRefreshStatus");
+        if(btn) btn.disabled=true;
+        if(status) status.textContent="Fetching and reconciling Kite MIS positions, CNC holdings and SELL orders…";
+        try {
+            const response=await fetch("/api/positions/refresh",{method:"POST",headers:{"Content-Type":"application/json"}});
+            const data=await response.json();
+            if(!response.ok || data.success!==true) throw new Error(data.message||"Position refresh failed");
+            if(status) status.textContent=(data.message||"Kite positions refreshed")+" • Open positions: "+data.openPositions+" • "+new Date(data.timestamp).toLocaleTimeString();
+            // Reconnect the dashboard WebSocket so the initial snapshots repopulate
+            // the UI from the reconciled PositionManager state.
+            window.location.reload();
+        } catch(e) {
+            if(status) status.textContent="Position refresh failed: "+e.message;
+        } finally { if(btn) btn.disabled=false; }
+    }
 
     async function forceRefreshMargins(){
         const btn=document.getElementById('refreshMarginsBtn');
