@@ -59,6 +59,8 @@ public class MomentumTrailingExitService {
     private final Map<String, Long> buyCancelAttemptAt = new ConcurrentHashMap<>();
     private final Map<String, Long> buyCancelAlertAt = new ConcurrentHashMap<>();
     private final Map<String, Long> alertFallbackAt = new ConcurrentHashMap<>();
+    private final java.util.Set<String> restoredBuyOrderStateKeys =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile boolean stateStoreUnavailableLogged;
     private volatile boolean featureDisabledLogged;
 
@@ -157,8 +159,13 @@ public class MomentumTrailingExitService {
                 if (position == null || !position.isOpen()
                         || position.getPositionType() != Position.PositionType.INTRADAY
                         || !brokerOrderRouter.isKite(position)) continue;
-                synchronized (SellLifecycleLockRegistry.lockFor(position)) {
-                    stateRepository.restoreBuyOrderIds(position, LocalDate.now(ZONE).toString());
+                String tradingDate = LocalDate.now(ZONE).toString();
+                String restoreKey = brokerOf(position) + "::" + position.getSymbol() + "::"
+                        + position.getStrategy() + "::" + tradingDate;
+                if (restoredBuyOrderStateKeys.add(restoreKey)) {
+                    synchronized (SellLifecycleLockRegistry.lockFor(position)) {
+                        stateRepository.restoreBuyOrderIds(position, tradingDate);
+                    }
                 }
                 if (!MomentumTrailingPolicy.isManagedPosition(position, pendingOrderRepository)) continue;
                 MomentumTrailingState state = getOrCreateState(position, LocalDate.now(ZONE).toString());

@@ -422,13 +422,15 @@ public class BrokerOrderRouter {
                             ? ProductType.DELIVERY : ProductType.INTRADAY)
                     .strategyId(strategy)
                     .build();
-            BrokerOrderResponse response = SellOrderAuthorizationContext.withAuthorization(
-                    () -> broker.placeOrder(request));
-            if (response != null && response.isAccepted() && response.getBrokerOrderId() != null) {
-                return response.getBrokerOrderId();
-            }
-            System.err.println("[BrokerOrderRouter] SELL SL-LIMIT rejected for " + symbol + ": "
-                    + (response != null ? response.getRejectionReason() : "null broker response"));
+            // Keep the router authorization capability through the position-aware
+            // Kite execution path. The generic KiteBroker.placeOrder entry point is
+            // intentionally BUY-only and must not be weakened for SELLs.
+            String orderId = SellOrderAuthorizationContext.withAuthorization(
+                    () -> orderServiceV2.placeRoutedSell(position, symbol, qty,
+                            limitPrice, triggerPrice, "SL",
+                            position.getPositionType() == Position.PositionType.HOLDING, strategy));
+            if (orderId != null) return orderId;
+            System.err.println("[BrokerOrderRouter] Kite SL-LIMIT rejected/failed internally for " + symbol);
             return null;
         }
     }

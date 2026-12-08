@@ -68,88 +68,78 @@ public class WebSocketService {
         });
 
         ticker.setOnTickerArrivalListener(ticks -> {
-            // ═══════════════════════════════════════════════════════════════════════
-            // 🛑 KILL SWITCH - HIGHEST PRIORITY CHECK
-            // If kill switch is active, skip ALL tick processing
-            // This prevents: BUY signals, SELL signals, target updates, ATR checks
-            // ═══════════════════════════════════════════════════════════════════════
+            if (ticks == null || ticks.isEmpty()) return;
+            final long batchArrivalNanos = System.nanoTime();
+
+            // Protective trailing gets first access to every tick in this broker
+            // batch, in list order, before strategy/candle/dashboard work.
+            for (var tick : ticks) {
+                Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
+                if (instrument == null || instrument.getTradingSymbol() == null) continue;
+                String symbol = instrument.getTradingSymbol();
+                double price = tick.getLastTradedPrice();
+                if (!Double.isFinite(price) || price <= 0) continue;
+                LatestPriceHelper.updatePrice(symbol, price);
+                long started = System.nanoTime();
+                momentumTrailingExitService.onPriceTick(symbol, price);
+                long processingMs = (System.nanoTime() - started) / 1_000_000L;
+                long batchLagMs = (started - batchArrivalNanos) / 1_000_000L;
+                if (processingMs > 10 || batchLagMs > 100) {
+                    log.warn("[KiteTick] trailing latency symbol={} processingMs={} batchLagMs={} batchSize={}",
+                            symbol, processingMs, batchLagMs, ticks.size());
+                }
+            }
+
+            // Entries/strategy evaluation stop under kill switch, but protective
+            // trailing state continues receiving ticks for already-open positions.
             if (killSwitchService.isActive()) {
-                // Silently return - don't process any ticks when kill switch is active
-                // Price updates still happen via updatePriceEverywhere for dashboard display
-                ticks.parallelStream().forEach(tick -> {
+                for (var tick : ticks) {
                     Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
-                    String symbol = instrument.getTradingSymbol();
-                    double price = tick.getLastTradedPrice();
-                    // Only update prices for dashboard - no trading logic
-                    updatePriceEverywhere(symbol, price);
-                });
+                    if (instrument != null && instrument.getTradingSymbol() != null)
+                        updatePriceEverywhere(instrument.getTradingSymbol(), tick.getLastTradedPrice());
+                }
                 return;
             }
 
-            ticks.parallelStream().forEach(tick -> {
+            // Non-protective processing starts only after every tick in this batch
+            // has been delivered to the trailing state machine.
+            for (var tick : ticks) {
                 Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
+                if (instrument == null || instrument.getTradingSymbol() == null) continue;
                 String symbol = instrument.getTradingSymbol();
                 Nifty500Stocks.tradingSymbols.add(symbol);
-                if (symbol == null) return;
-
                 double price = tick.getLastTradedPrice();
-                long volume = tick.getVolumeTradedToday(); // Get cumulative volume for the day
+                long volume = tick.getVolumeTradedToday();
                 try {
                     updatePriceEverywhere(symbol, price);
-
                     candleAggregator.onTick(symbol, price, volume);
-
-                    if( isSymbolExitedToday(symbol) || isRejectedToday(symbol)) return;
-                    // Check ATR target for all open positions of this symbol
-                    // regardless of BUY toggles; disabling entries must not disable exits.
+                    if (isSymbolExitedToday(symbol) || isRejectedToday(symbol)) continue;
                     checkATRTargetForSymbol(symbol, price);
-
-                    // When both product toggles are OFF, stop the signal pipeline here.
-                    // Price/candle/ATR maintenance above continues, but no market context
-                    // or strategy evaluation is performed and no rejected-signal logs are emitted.
                     if (!orderExecutionService.isMisEnabledAtWebSocket()
-                            && !orderExecutionService.isCncEnabledAtWebSocket()) {
-                        return;
-                    }
-
-                    // Throttle per-symbol strategy evaluation to cut CPU on the tick path.
+                            && !orderExecutionService.isCncEnabledAtWebSocket()) continue;
                     long nowMs = System.currentTimeMillis();
                     Long lastEval = lastStrategyEvalMs.get(symbol);
-                    if (lastEval != null && nowMs - lastEval < STRATEGY_EVAL_INTERVAL_MS) return;
+                    if (lastEval != null && nowMs - lastEval < STRATEGY_EVAL_INTERVAL_MS) continue;
                     lastStrategyEvalMs.put(symbol, nowMs);
-
                     MarketContext ctx = marketContextBuilder.build(symbol, tick);
-                    if (ctx == null) return;
-
+                    if (ctx == null) continue;
                     List<TradeSignal> signals = strategyEngine.evaluate(ctx);
-
                     if (signals != null && !signals.isEmpty()) {
                         for (TradeSignal signal : signals) {
-                            // Product-specific pre-filter at the WebSocket boundary.
-                            // Disabled MIS/CNC signals never enter execution analytics,
-                            // risk checks, broker routing, or their associated log paths.
-                            if (!orderExecutionService.isSignalProductEnabledAtWebSocket(signal)) {
-                                continue;
-                            }
+                            if (!orderExecutionService.isSignalProductEnabledAtWebSocket(signal)) continue;
                             orderExecutionService.execute(signal, ctx);
                         }
                     }
                 } catch (Exception e) {
-                    // Log but don't crash the tick processing (debug to avoid hot-path noise)
                     log.debug("Error processing tick for {}: {}", symbol, e.getMessage());
                 }
-            });
+            }
         });
 
         ticker.connect();
     }
 
     private void updatePriceEverywhere(String symbol, double price) {
-        LatestPriceHelper.updatePrice(symbol, price);
-        // Capture every market tick for the momentum trailing high-water mark.
-        // This callback performs state updates only; broker REST operations run
-        // asynchronously in MomentumTrailingExitService's scheduled worker.
-        momentumTrailingExitService.onPriceTick(symbol, price);
         StockSelectionService.updateLtp(symbol, price);
         TickWindow.addTickWindow(symbol, price);
         broadcastService.DoBroadcashOnEachTickReceiving(symbol, price);
