@@ -625,6 +625,16 @@ public class BrokerOrderRouter {
                     || status == BrokerOrderStatus.REJECTED
                     || status == BrokerOrderStatus.COMPLETE;
 
+            if (tracked != null && tracked.getFilledQty() != brokerFilled) {
+                System.err.println("[BrokerOrderRouter] Broker/local fill quantity mismatch for SELL "
+                        + brokerOrderId + "; refusing another SELL until reconciliation.");
+                return false;
+            }
+            if (tracked != null && brokerFilled > 0 && !tracked.isCompletionProcessed()) {
+                System.err.println("[BrokerOrderRouter] SELL " + brokerOrderId
+                        + " has partial fills not yet durably reconciled; refusing another SELL.");
+                return false;
+            }
             if (active && (tracked == null || !tracked.isOpen()
                     || brokerOrderId.equals(replacedOrderId))) {
                 System.err.println("[BrokerOrderRouter] Untracked/overlapping active Kite SELL "
