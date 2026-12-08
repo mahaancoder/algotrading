@@ -572,13 +572,62 @@ public class BrokerOrderRouter {
                 })
                 .collect(java.util.stream.Collectors.toList());
 
-        // One fresh /orders snapshot resolves every outstanding SELL reservation.
-        // A missing/invalid order-book snapshot is not interpreted as zero orders.
-        List<Order> orderSnapshot = null;
-        if (!otherSells.isEmpty()) {
-            orderSnapshot = orderServiceV2.fetchOrdersSnapshot();
-            if (orderSnapshot == null) {
-                System.err.println("[BrokerOrderRouter] Kite order book unavailable; SELL reservations cannot be verified.");
+        // Always obtain one fresh order-book snapshot. Besides resolving tracked
+        // reservations, it detects manual/untracked SELLs that could race the
+        // inventory snapshot and otherwise bypass the local reservation ledger.
+        List<Order> orderSnapshot = orderServiceV2.fetchOrdersSnapshot();
+        if (orderSnapshot == null) {
+            System.err.println("[BrokerOrderRouter] Kite order book unavailable; SELL reservations cannot be verified.");
+            return false;
+        }
+        String product = holding ? "CNC" : "MIS";
+        for (Order brokerOrder : orderSnapshot) {
+            if (brokerOrder == null
+                    || !symbol.equalsIgnoreCase(brokerOrder.getTradingSymbol())
+                    || !"SELL".equalsIgnoreCase(brokerOrder.getTransactionType())
+                    || !product.equalsIgnoreCase(brokerOrder.getProduct())) continue;
+            String brokerOrderId = brokerOrder.getOrderId();
+            if (brokerOrderId == null) return false;
+            Integer brokerFilled = brokerOrder.getFilledQuantity();
+            if (brokerFilled == null || brokerFilled < 0) return false;
+            BrokerOrderStatus status = mapKiteStatus(brokerOrder.getStatus(),
+                    brokerFilled, brokerOrder.getQuantity());
+            PendingOrder tracked = pendingOrderRepository
+                    .findByBrokerAndBrokerOrderId("KITE", brokerOrderId).orElse(null);
+
+            boolean active = status == BrokerOrderStatus.OPEN
+                    || status == BrokerOrderStatus.PARTIALLY_FILLED
+                    || status == BrokerOrderStatus.TRIGGER_PENDING;
+            boolean terminal = status == BrokerOrderStatus.CANCELLED
+                    || status == BrokerOrderStatus.REJECTED
+                    || status == BrokerOrderStatus.COMPLETE;
+
+            if (active && (tracked == null || !tracked.isOpen()
+                    || brokerOrderId.equals(replacedOrderId))) {
+                System.err.println("[BrokerOrderRouter] Untracked/overlapping active Kite SELL "
+                        + brokerOrderId + " for " + symbol + "; refusing another SELL.");
+                return false;
+            }
+            if (terminal && brokerFilled > 0) {
+                if (tracked != null && !tracked.isCompletionProcessed()) {
+                    System.err.println("[BrokerOrderRouter] Filled terminal SELL " + brokerOrderId
+                            + " is not durably reconciled; refusing another SELL.");
+                    return false;
+                }
+                if (tracked == null) {
+                    java.util.Date orderTime = brokerOrder.getOrderTimestamp();
+                    long positionCreatedAt = requestedPosition.getCreatedAt();
+                    if (orderTime == null || positionCreatedAt <= 0
+                            || orderTime.getTime() >= positionCreatedAt) {
+                        System.err.println("[BrokerOrderRouter] Manual/untracked SELL " + brokerOrderId
+                                + " may have changed " + symbol + " inventory; reconcile before another SELL.");
+                        return false;
+                    }
+                }
+            }
+            if (status == null && (tracked == null || !tracked.isOpen())) {
+                System.err.println("[BrokerOrderRouter] Unknown broker SELL status for " + brokerOrderId
+                        + "; refusing another SELL.");
                 return false;
             }
         }
