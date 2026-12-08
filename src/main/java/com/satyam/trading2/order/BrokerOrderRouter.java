@@ -565,6 +565,7 @@ public class BrokerOrderRouter {
                 .filter(java.util.Objects::nonNull)
                 .filter(p -> p.getSide() == TradeSide.SELL)
                 .filter(p -> symbol.equalsIgnoreCase(p.getSymbol()))
+                .filter(p -> p.getPositionType() == requestedPosition.getPositionType())
                 .filter(p -> brokerName.equalsIgnoreCase(p.getBroker() != null ? p.getBroker() : "KITE"))
                 .filter(p -> {
                     String id = p.getBrokerOrderId() != null ? p.getBrokerOrderId() : p.getOrderId();
@@ -594,6 +595,10 @@ public class BrokerOrderRouter {
                     brokerFilled, brokerOrder.getQuantity());
             PendingOrder tracked = pendingOrderRepository
                     .findByBrokerAndBrokerOrderId("KITE", brokerOrderId).orElse(null);
+            if (tracked != null && tracked.getPositionType() != requestedPosition.getPositionType()) {
+                System.err.println("[BrokerOrderRouter] Broker SELL ledger product mismatch for " + brokerOrderId);
+                return false;
+            }
 
             boolean active = status == BrokerOrderStatus.OPEN
                     || status == BrokerOrderStatus.PARTIALLY_FILLED
