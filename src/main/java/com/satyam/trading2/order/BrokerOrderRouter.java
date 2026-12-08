@@ -410,18 +410,6 @@ public class BrokerOrderRouter {
                         + " has no verified SELL SL-LIMIT adapter; refusing protective stop for " + symbol);
                 return null;
             }
-            OrderRequest request = OrderRequest.builder()
-                    .symbol(symbol)
-                    .exchange("NSE")
-                    .transactionType(TransactionType.SELL)
-                    .orderType(OrderType.STOP_LOSS)
-                    .quantity(qty)
-                    .price(limitPrice)
-                    .triggerPrice(triggerPrice)
-                    .productType(position.getPositionType() == Position.PositionType.HOLDING
-                            ? ProductType.DELIVERY : ProductType.INTRADAY)
-                    .strategyId(strategy)
-                    .build();
             // Keep the router authorization capability through the position-aware
             // Kite execution path. The generic KiteBroker.placeOrder entry point is
             // intentionally BUY-only and must not be weakened for SELLs.

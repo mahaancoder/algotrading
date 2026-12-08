@@ -65,6 +65,11 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteCancel] HTTP 429 for orderId=" + orderId + "; cancel was not retried.");
+                return;
+            }
 
             // Check for rate limit error
             try {
@@ -431,6 +436,7 @@ public class OrderServiceV2 {
             if (!rows.isArray()) return null;
             Map<String, Integer> quantities = new HashMap<>();
             for (JsonNode row : rows) {
+                if (!holding && !"MIS".equalsIgnoreCase(row.path("product").asText())) continue;
                 String symbol = row.path("tradingsymbol").asText(null);
                 if (symbol == null || symbol.trim().isEmpty()) return null;
                 int quantity;
@@ -802,6 +808,11 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteHoldings] HTTP 429; authoritative snapshot unavailable.");
+                return null;
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 System.err.println("❌ Kite holdings request failed with HTTP " + response.statusCode());
                 return null;
@@ -817,6 +828,7 @@ public class OrderServiceV2 {
                 return null;
             }
 
+            rateLimiter.recordSuccessfulResponse();
             // Parse the data array
             JsonNode data = json.get("data");
 
@@ -916,6 +928,11 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KitePositions] HTTP 429; authoritative snapshot unavailable.");
+                return null;
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 System.err.println("❌ [KiteSnapshot][MIS] /portfolio/positions failed: HTTP " + response.statusCode()
                         + ", body=" + abbreviate(response.body(), 500));
@@ -927,6 +944,7 @@ public class OrderServiceV2 {
                         + (json == null ? "empty JSON response" : json.path("message").asText("missing/unsuccessful status")));
                 return null;
             }
+            rateLimiter.recordSuccessfulResponse();
             JsonNode data = json.get("data");
             if (data == null || !data.isObject() || !data.has("day") || !data.get("day").isArray()) {
                 System.err.println("❌ [KiteSnapshot][MIS] /portfolio/positions response is missing data.day array; rejecting snapshot.");
@@ -1023,6 +1041,13 @@ public class OrderServiceV2 {
 
             HttpResponse<String> response =
                     httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                throw new RuntimeException("Kite HTTP 429 while converting " + symbol + "; no retry was attempted.");
+            }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new RuntimeException("Kite HTTP " + response.statusCode() + " while converting " + symbol);
+            }
 
             // Validate response
             JsonNode json = objectMapper.readTree(response.body());
@@ -1131,6 +1156,12 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteOrders] Legacy order-book request received HTTP 429.");
+                return orders;
+            }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) return orders;
             JsonNode json = objectMapper.readTree(response.body());
             if (!"success".equals(json.get("status").asText())) {
                 return orders;
