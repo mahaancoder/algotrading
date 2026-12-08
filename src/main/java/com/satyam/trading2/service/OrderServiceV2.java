@@ -400,9 +400,8 @@ public class OrderServiceV2 {
     }
 
     /**
-     * Fresh Kite-confirmed net inventory. Null means the API response could not
-     * be trusted; zero is returned only for a successful response with no row.
-     * For CNC holdings we deliberately count settled quantity only.
+     * Kite-confirmed sellable inventory. CNC quantities use settled, T1 and
+     * collateral buckets consistent with the holdings sync; malformed fields fail closed.
      */
     /**
      * Fetch one complete broker-confirmed inventory snapshot for a product.
@@ -653,6 +652,7 @@ public class OrderServiceV2 {
             if (!"success".equals(json.get("status").asText())) {
                 return result;
             }
+            rateLimiter.recordSuccessfulResponse();
             JsonNode data = json.get("data");
             for (String symbol : symbols) {
                 JsonNode sNode = data.get(symbol);
@@ -703,6 +703,7 @@ public class OrderServiceV2 {
             if (!"success".equals(json.get("status").asText())) {
                 return result;
             }
+            rateLimiter.recordSuccessfulResponse();
 
             JsonNode data = json.get("data");
             for (String symbol : symbols) {
@@ -1167,6 +1168,7 @@ public class OrderServiceV2 {
             if (response.statusCode() == 429) { rateLimiter.tripCircuitBreaker(15000L); return instruments; }
             if (response.statusCode() < 200 || response.statusCode() >= 300) return instruments;
 
+            rateLimiter.recordSuccessfulResponse();
             // The response is in CSV format, not JSON
             // Parse CSV using OpenCSV library
             instruments = new CsvToBeanBuilder<Instrument>(new StringReader(response.body()))
