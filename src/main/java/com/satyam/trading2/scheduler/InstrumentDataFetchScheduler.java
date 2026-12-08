@@ -1,6 +1,7 @@
 package com.satyam.trading2.scheduler;
 
 import com.satyam.trading2.config.KiteConfig;
+import com.satyam.trading2.infrastructure.ratelimit.RateLimiter;
 import com.satyam.trading2.datamodel.Instrument;
 import com.satyam.trading2.datamodel.Nifty500Stocks;
 import com.satyam.trading2.service.*;
@@ -30,6 +31,7 @@ public class InstrumentDataFetchScheduler {
     private final MarketContextBuilder marketContextBuilder;
     private final StockSelectionService stockSelectionService;
     private final KiteConfig kiteConfig;
+    private final RateLimiter rateLimiter;
 
 
     @Scheduled(cron = "0 03 09 * * MON-FRI", zone = "Asia/Kolkata")
@@ -293,11 +295,7 @@ public class InstrumentDataFetchScheduler {
             }
 
             try {
-                // ===== RATE LIMITING: Add small delay every 3 requests to avoid hitting API limits =====
-                if (processedCount % 3 == 0) {
-                    Thread.sleep(200); // 200ms delay every 3 stocks
-                }
-
+                rateLimiter.acquire("historicalData.openingRange");
                 HistoricalData historicalData = kiteConnect.getHistoricalData(
                         fromDate,
                         toDate,
@@ -307,6 +305,7 @@ public class InstrumentDataFetchScheduler {
                         false
                 );
 
+                rateLimiter.recordSuccessfulResponse();
                 if (historicalData == null || historicalData.dataArrayList == null || historicalData.dataArrayList.isEmpty()) {
                     failureCount++;
                     if (noDataSymbols.size() < 10) {
@@ -358,6 +357,11 @@ public class InstrumentDataFetchScheduler {
                 }
 
             } catch (KiteException e) {
+                if (e.getMessage() != null && (e.getMessage().contains("429")
+                        || e.getMessage().toLowerCase(java.util.Locale.ROOT).contains("rate limit")
+                        || e.getMessage().toLowerCase(java.util.Locale.ROOT).contains("too many requests"))) {
+                    rateLimiter.tripCircuitBreaker(15000L);
+                }
                 failureCount++;
                 if (failedSymbols.size() < 10) {
                     failedSymbols.add(symbol + " (KiteEx: " + e.getMessage() + ")");

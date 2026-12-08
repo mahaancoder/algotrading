@@ -4,6 +4,7 @@ import com.zerodhatech.kiteconnect.KiteConnect;
 import com.zerodhatech.kiteconnect.kitehttp.exceptions.KiteException;
 import com.zerodhatech.models.HistoricalData;
 import com.satyam.trading2.config.KiteConfig;
+import com.satyam.trading2.infrastructure.ratelimit.RateLimiter;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +29,7 @@ import static com.satyam.trading2.datamodel.Nifty500Stocks.instrumentTokenMap;
 public class EMAService {
 
     private final KiteConfig kiteConfig;
+    private final RateLimiter rateLimiter;
 
     // Cache: symbol -> EMAData (20 EMA, 50 EMA, current price)
     private final Map<String, EMAData> emaCache = new ConcurrentHashMap<>();
@@ -126,6 +128,7 @@ public class EMAService {
             Date fromDate = cal.getTime();
 
             // Get historical data - using 'day' interval for daily EMA calculation
+            rateLimiter.acquire("historicalData.ema");
             HistoricalData historicalData = kiteConnect.getHistoricalData(
                     fromDate,
                     toDate,
@@ -135,6 +138,7 @@ public class EMAService {
                     false
             );
             
+            rateLimiter.recordSuccessfulResponse();
             if (historicalData == null || historicalData.dataArrayList == null || 
                 historicalData.dataArrayList.size() < 50) {
                 return null;
@@ -156,6 +160,11 @@ public class EMAService {
             return new EMAData(ema20, ema50, currentPrice);
             
         } catch (KiteException | IOException e) {
+            if (e.getMessage() != null && (e.getMessage().contains("429")
+                    || e.getMessage().toLowerCase(java.util.Locale.ROOT).contains("rate limit")
+                    || e.getMessage().toLowerCase(java.util.Locale.ROOT).contains("too many requests"))) {
+                rateLimiter.tripCircuitBreaker(15000L);
+            }
             // Log first few errors to help debug issues
             if (totalErrorsLogged < 5) {
 //                log.warn("Failed to calculate EMA for {}: {}", symbol, e.getMessage());

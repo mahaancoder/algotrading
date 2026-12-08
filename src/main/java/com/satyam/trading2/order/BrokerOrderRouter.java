@@ -22,18 +22,10 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * BrokerOrderRouter — shared, broker-aware order placement/cancellation used by
- * the background schedulers (TrailingStop, ConvertOrSell, HoldingsTargetSet).
- *
- * The buy for a Shoonya/INDstocks position is routed to that broker, so the
- * corresponding target/exit sell must go to the SAME broker — not Kite.
- * OrderServiceV2 is Kite-only, so KITE positions keep using it (preserving its
- * update-target dedup logic); non-KITE positions route through BrokerRouter so
- * the sell lands at the owning broker AND its fill event matches the
- * PendingOrder keyed by (broker, brokerOrderId).
- *
- * This mirrors the private helpers in OrderCompletionProcessor so scheduler code
- * does not have to be triplicated.
+ * Kite-only order placement/cancellation guard used by trailing and target
+ * schedulers. Every SELL is authorized against fresh Kite inventory and the
+ * broker order book. Non-Kite SELL execution intentionally fails closed in this
+ * phase; other broker integrations are out of scope.
  */
 @Component
 @RequiredArgsConstructor
@@ -128,6 +120,23 @@ public class BrokerOrderRouter {
     }
 
     /** Mirrors KiteBroker.mapKiteStatus so snapshot lookups map identically. */
+    private long parseKiteOrderTimestampMillis(String timestamp) {
+        if (timestamp == null || timestamp.trim().isEmpty()) return -1L;
+        java.time.format.DateTimeFormatter[] formats = {
+                java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+                java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")
+        };
+        for (java.time.format.DateTimeFormatter format : formats) {
+            try {
+                return java.time.LocalDateTime.parse(timestamp, format)
+                        .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli();
+            } catch (java.time.format.DateTimeParseException ignored) {
+                // Try Kite's alternate timestamp format.
+            }
+        }
+        return -1L;
+    }
+
     private BrokerOrderStatus mapKiteStatus(String kiteStatus, Integer filledQty, Integer totalQty) {
         if (kiteStatus == null) return null;
         switch (kiteStatus) {
@@ -300,7 +309,7 @@ public class BrokerOrderRouter {
 
     /** Fetch one Kite order-book snapshot and resolve the requested order from it. */
     private Order findKiteOrder(String orderId) {
-        List<Order> snapshot = orderServiceV2.fetchOrders();
+        List<Order> snapshot = orderServiceV2.fetchOrdersSnapshot();
         if (snapshot == null) return null;
         return snapshot.stream()
                 .filter(java.util.Objects::nonNull)
@@ -410,25 +419,15 @@ public class BrokerOrderRouter {
                         + " has no verified SELL SL-LIMIT adapter; refusing protective stop for " + symbol);
                 return null;
             }
-            OrderRequest request = OrderRequest.builder()
-                    .symbol(symbol)
-                    .exchange("NSE")
-                    .transactionType(TransactionType.SELL)
-                    .orderType(OrderType.STOP_LOSS)
-                    .quantity(qty)
-                    .price(limitPrice)
-                    .triggerPrice(triggerPrice)
-                    .productType(position.getPositionType() == Position.PositionType.HOLDING
-                            ? ProductType.DELIVERY : ProductType.INTRADAY)
-                    .strategyId(strategy)
-                    .build();
-            BrokerOrderResponse response = SellOrderAuthorizationContext.withAuthorization(
-                    () -> broker.placeOrder(request));
-            if (response != null && response.isAccepted() && response.getBrokerOrderId() != null) {
-                return response.getBrokerOrderId();
-            }
-            System.err.println("[BrokerOrderRouter] SELL SL-LIMIT rejected for " + symbol + ": "
-                    + (response != null ? response.getRejectionReason() : "null broker response"));
+            // Keep the router authorization capability through the position-aware
+            // Kite execution path. The generic KiteBroker.placeOrder entry point is
+            // intentionally BUY-only and must not be weakened for SELLs.
+            String orderId = SellOrderAuthorizationContext.withAuthorization(
+                    () -> orderServiceV2.placeRoutedSell(position, symbol, qty,
+                            limitPrice, triggerPrice, "SL",
+                            position.getPositionType() == Position.PositionType.HOLDING, strategy));
+            if (orderId != null) return orderId;
+            System.err.println("[BrokerOrderRouter] Kite SL-LIMIT rejected/failed internally for " + symbol);
             return null;
         }
     }
@@ -446,8 +445,17 @@ public class BrokerOrderRouter {
             long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMillis);
             long lastCancelAttempt = 0L;
             do {
-                BrokerOrderStatus status = getOrderStatus(position, orderId);
-                Integer filled = getFilledQuantity(position, orderId);
+                BrokerOrderStatus status;
+                Integer filled;
+                if (isKite(position)) {
+                    Order kiteOrder = findKiteOrder(orderId);
+                    status = kiteOrder == null ? null : mapKiteStatus(
+                            kiteOrder.getStatus(), kiteOrder.getFilledQuantity(), kiteOrder.getQuantity());
+                    filled = kiteOrder == null ? null : kiteOrder.getFilledQuantity();
+                } else {
+                    status = getOrderStatus(position, orderId);
+                    filled = getFilledQuantity(position, orderId);
+                }
                 if (status == BrokerOrderStatus.CANCELLED || status == BrokerOrderStatus.REJECTED
                         || status == BrokerOrderStatus.COMPLETE) {
                     return retireAfterReconciledFill(position, orderId, status, filled);
@@ -507,40 +515,35 @@ public class BrokerOrderRouter {
      */
     private boolean hasSellCapacity(Position requestedPosition, String symbol, int requestedQty,
                                     String replacedOrderId) {
-        if (requestedPosition == null || symbol == null || requestedQty <= 0) return false;
+        if (requestedPosition == null || symbol == null || requestedQty <= 0
+                || !isKite(requestedPosition)) return false;
         if (!requestedPosition.isOpen() || requestedPosition.isExitProcessed()
                 || requestedQty > Math.max(0, requestedPosition.getTotalQuantity())) {
-            System.err.println("🛑 [BrokerOrderRouter] Refusing SELL for " + symbol
+            System.err.println("[BrokerOrderRouter] Refusing SELL for " + symbol
                     + ": requested quantity exceeds this position's remaining allocation.");
             return false;
         }
-        String brokerName = brokerOf(requestedPosition);
-        Broker broker = brokerRouter.getBroker(routeOf(requestedPosition));
-        if (broker == null) {
-            System.err.println("🛑 [BrokerOrderRouter] Refusing SELL for " + symbol
-                    + ": owning broker is unavailable.");
-            return false;
-        }
+        String brokerName = "KITE";
+        Broker broker = brokerRouter.getBroker(ExecutionRoute.KITE);
+        if (broker == null) return false;
 
         boolean holding = requestedPosition.getPositionType() == Position.PositionType.HOLDING;
         Integer brokerInventory;
         try {
+            // Always fresh for this authorization transaction. Audit snapshots are
+            // intentionally not reused for order authorization.
             brokerInventory = broker.getNetSellableQuantity(symbol, holding);
         } catch (Exception e) {
-            System.err.println("⚠️ [BrokerOrderRouter] Inventory verification failed for " + symbol
-                    + ": " + e.getMessage());
+            System.err.println("[BrokerOrderRouter] Kite inventory verification failed for "
+                    + symbol + ": " + e.getMessage());
             return false;
         }
         if (brokerInventory == null || brokerInventory < 0) {
-            System.err.println("🛑 [BrokerOrderRouter] Refusing SELL for " + symbol
-                    + ": fresh broker-confirmed sellable inventory is unavailable.");
+            System.err.println("[BrokerOrderRouter] Refusing SELL for " + symbol
+                    + ": fresh Kite sellable inventory is unavailable.");
             return false;
         }
 
-        // Inventory must be compared on the same basis, broker + symbol + product.
-        // If local tracked sellable inventory and the broker's fresh snapshot differ,
-        // do not allow even a smaller SELL: a mismatch may indicate an external trade,
-        // a missed fill, stale sync, or blocked/pledged shares in local state.
         long locallyTrackedSellable = positionManager.getPositionsForSymbol(symbol).values().stream()
                 .filter(java.util.Objects::nonNull)
                 .filter(Position::isOpen)
@@ -551,19 +554,18 @@ public class BrokerOrderRouter {
                 .mapToLong(position -> Math.max(0, position.getTotalQuantity()))
                 .sum();
         if (locallyTrackedSellable != brokerInventory) {
-            System.err.println("🛑 [BrokerOrderRouter] Refusing SELL for " + symbol
-                    + " via " + brokerName + ": local sellable inventory=" + locallyTrackedSellable
-                    + ", broker-confirmed sellable inventory=" + brokerInventory
-                    + "; reconcile the position before trading.");
+            System.err.println("[BrokerOrderRouter] Refusing SELL for " + symbol
+                    + ": local sellable inventory=" + locallyTrackedSellable
+                    + ", Kite-confirmed sellable inventory=" + brokerInventory
+                    + "; reconcile before trading.");
             return false;
         }
 
-        // A target ID without a local record is an orphaned broker order. Never
-        // assume it has zero remaining quantity just because local state is absent.
         boolean orphanedSellReference = positionManager.getPositionsForSymbol(symbol).values().stream()
                 .filter(java.util.Objects::nonNull)
                 .filter(p -> brokerName.equalsIgnoreCase(p.getBroker() != null ? p.getBroker() : "KITE"))
-                .flatMap(p -> java.util.stream.Stream.of(p.getTargetOrderId(), p.getSecondaryTargetOrderId(), p.getStopLossOrderId()))
+                .flatMap(p -> java.util.stream.Stream.of(
+                        p.getTargetOrderId(), p.getSecondaryTargetOrderId(), p.getStopLossOrderId()))
                 .filter(id -> id != null && !id.equals(replacedOrderId))
                 .anyMatch(id -> pendingOrderRepository.findByBrokerAndBrokerOrderId(brokerName, id)
                         .map(pending -> pending.getFilledQty() > 0
@@ -571,62 +573,138 @@ public class BrokerOrderRouter {
                                 || pending.getState() == PendingOrderState.PARTIALLY_FILLED))
                         .orElse(true));
         if (orphanedSellReference) {
-            System.err.println("🛑 [BrokerOrderRouter] Unresolved SELL reference exists for "
+            System.err.println("[BrokerOrderRouter] Unresolved SELL reference exists for "
                     + symbol + "; refusing another SELL until reconciliation.");
             return false;
         }
 
-        long reservedByOtherSells = 0L;
-        for (PendingOrder pending : pendingOrderRepository.findOpenOrders()) {
-            if (pending == null || pending.getSide() != TradeSide.SELL
-                    || !symbol.equalsIgnoreCase(pending.getSymbol())
-                    || !brokerName.equalsIgnoreCase(pending.getBroker() != null ? pending.getBroker() : "KITE")) {
-                continue;
+        List<PendingOrder> openOrders = pendingOrderRepository.findOpenOrders();
+        List<PendingOrder> otherSells = openOrders.stream()
+                .filter(java.util.Objects::nonNull)
+                .filter(p -> p.getSide() == TradeSide.SELL)
+                .filter(p -> symbol.equalsIgnoreCase(p.getSymbol()))
+                .filter(p -> p.getPositionType() == requestedPosition.getPositionType())
+                .filter(p -> brokerName.equalsIgnoreCase(p.getBroker() != null ? p.getBroker() : "KITE"))
+                .filter(p -> {
+                    String id = p.getBrokerOrderId() != null ? p.getBrokerOrderId() : p.getOrderId();
+                    return replacedOrderId == null || !replacedOrderId.equals(id);
+                })
+                .collect(java.util.stream.Collectors.toList());
+
+        // Always obtain one fresh order-book snapshot. Besides resolving tracked
+        // reservations, it detects manual/untracked SELLs that could race the
+        // inventory snapshot and otherwise bypass the local reservation ledger.
+        List<Order> orderSnapshot = orderServiceV2.fetchOrdersSnapshot();
+        if (orderSnapshot == null) {
+            System.err.println("[BrokerOrderRouter] Kite order book unavailable; SELL reservations cannot be verified.");
+            return false;
+        }
+        String product = holding ? "CNC" : "MIS";
+        for (Order brokerOrder : orderSnapshot) {
+            if (brokerOrder == null
+                    || !symbol.equalsIgnoreCase(brokerOrder.getTradingSymbol())
+                    || !"SELL".equalsIgnoreCase(brokerOrder.getTransactionType())
+                    || !product.equalsIgnoreCase(brokerOrder.getProduct())) continue;
+            String brokerOrderId = brokerOrder.getOrderId();
+            if (brokerOrderId == null) return false;
+            Integer brokerFilled = brokerOrder.getFilledQuantity();
+            if (brokerFilled == null || brokerFilled < 0) return false;
+            BrokerOrderStatus status = mapKiteStatus(brokerOrder.getStatus(),
+                    brokerFilled, brokerOrder.getQuantity());
+            PendingOrder tracked = pendingOrderRepository
+                    .findByBrokerAndBrokerOrderId("KITE", brokerOrderId).orElse(null);
+            if (tracked != null && (tracked.getSide() != TradeSide.SELL
+                    || tracked.getPositionType() != requestedPosition.getPositionType())) {
+                System.err.println("[BrokerOrderRouter] Broker SELL ledger side/product mismatch for " + brokerOrderId);
+                return false;
             }
+
+            boolean active = status == BrokerOrderStatus.OPEN
+                    || status == BrokerOrderStatus.PARTIALLY_FILLED
+                    || status == BrokerOrderStatus.TRIGGER_PENDING;
+            boolean terminal = status == BrokerOrderStatus.CANCELLED
+                    || status == BrokerOrderStatus.REJECTED
+                    || status == BrokerOrderStatus.COMPLETE;
+
+            if (tracked != null && tracked.getFilledQty() != brokerFilled) {
+                System.err.println("[BrokerOrderRouter] Broker/local fill quantity mismatch for SELL "
+                        + brokerOrderId + "; refusing another SELL until reconciliation.");
+                return false;
+            }
+            if (tracked != null && brokerFilled > 0 && !tracked.isCompletionProcessed()) {
+                System.err.println("[BrokerOrderRouter] SELL " + brokerOrderId
+                        + " has partial fills not yet durably reconciled; refusing another SELL.");
+                return false;
+            }
+            if (active && (tracked == null || !tracked.isOpen()
+                    || brokerOrderId.equals(replacedOrderId))) {
+                System.err.println("[BrokerOrderRouter] Untracked/overlapping active Kite SELL "
+                        + brokerOrderId + " for " + symbol + "; refusing another SELL.");
+                return false;
+            }
+            if (terminal && brokerFilled > 0) {
+                if (tracked != null && !tracked.isCompletionProcessed()) {
+                    System.err.println("[BrokerOrderRouter] Filled terminal SELL " + brokerOrderId
+                            + " is not durably reconciled; refusing another SELL.");
+                    return false;
+                }
+                if (tracked == null) {
+                    long orderTimeMillis = parseKiteOrderTimestampMillis(brokerOrder.getOrderTimestamp());
+                    long positionCreatedAt = requestedPosition.getCreatedAt();
+                    long lastLocalUpdate = requestedPosition.getUpdatedAt();
+                    if (orderTimeMillis <= 0 || positionCreatedAt <= 0 || lastLocalUpdate <= 0
+                            || (orderTimeMillis >= positionCreatedAt
+                                && orderTimeMillis > lastLocalUpdate)) {
+                        System.err.println("[BrokerOrderRouter] Manual/untracked SELL " + brokerOrderId
+                                + " may not be reconciled into " + symbol + " position state; refusing another SELL.");
+                        return false;
+                    }
+                }
+            }
+            if (status == null && (tracked == null || !tracked.isOpen())) {
+                System.err.println("[BrokerOrderRouter] Unknown broker SELL status for " + brokerOrderId
+                        + "; refusing another SELL.");
+                return false;
+            }
+        }
+
+        long reservedByOtherSells = 0L;
+        for (PendingOrder pending : otherSells) {
             String orderId = pending.getBrokerOrderId() != null
                     ? pending.getBrokerOrderId() : pending.getOrderId();
-            if (replacedOrderId != null && replacedOrderId.equals(orderId)) continue;
-
             int requested = pending.getRequestQty();
-            if (requested <= 0 || pending.getFilledQty() < 0 || pending.getFilledQty() > requested) {
-                System.err.println("🛑 [BrokerOrderRouter] Invalid local quantity accounting for SELL "
-                        + orderId + "; refusing new SELL.");
+            if (orderId == null || requested <= 0 || pending.getFilledQty() < 0
+                    || pending.getFilledQty() > requested) return false;
+
+            Order brokerOrder = orderSnapshot.stream()
+                    .filter(java.util.Objects::nonNull)
+                    .filter(o -> orderId.equals(o.getOrderId()))
+                    .findFirst().orElse(null);
+            if (brokerOrder == null || brokerOrder.getFilledQuantity() == null
+                    || brokerOrder.getFilledQuantity() < 0
+                    || brokerOrder.getFilledQuantity() > requested) {
+                System.err.println("[BrokerOrderRouter] Cannot resolve broker order/fill data for SELL "
+                        + orderId + "; refusing additional SELL.");
                 return false;
             }
-            BrokerOrderStatus orderStatus;
-            Integer confirmedFilled;
-            try {
-                orderStatus = broker.getOrderStatus(orderId);
-                confirmedFilled = broker.getOrderFilledQuantity(orderId);
-            } catch (Exception e) {
-                orderStatus = null;
-                confirmedFilled = null;
-            }
-            if (orderStatus == null || confirmedFilled == null
-                    || confirmedFilled < 0 || confirmedFilled > requested) {
-                System.err.println("🛑 [BrokerOrderRouter] Cannot confirm status/cumulative fills for SELL "
-                        + orderId + "; refusing new SELL.");
-                return false;
-            }
-            // The broker's current inventory already reflects executed fills. Only
-            // reserve an order's unfilled remainder while the broker still reports
-            // it as live; terminal partially-filled orders must not reserve shares
-            // that can no longer be sold by that order.
+            BrokerOrderStatus orderStatus = mapKiteStatus(brokerOrder.getStatus(),
+                    brokerOrder.getFilledQuantity(), brokerOrder.getQuantity());
+            Integer confirmedFilled = brokerOrder.getFilledQuantity();
+            if (orderStatus == null) return false;
+
             boolean terminal = orderStatus == BrokerOrderStatus.CANCELLED
                     || orderStatus == BrokerOrderStatus.REJECTED
                     || orderStatus == BrokerOrderStatus.COMPLETE;
             if (terminal && confirmedFilled > 0 && !pending.isCompletionProcessed()) {
-                System.err.println("🛑 [BrokerOrderRouter] Terminal SELL " + orderId
-                        + " has confirmed fills not durably applied to the position; "
-                        + "refusing another SELL until reconciliation.");
+                System.err.println("[BrokerOrderRouter] Terminal SELL " + orderId
+                        + " has fills not durably applied; refusing another SELL.");
                 return false;
             }
-            long remaining = (orderStatus == BrokerOrderStatus.OPEN
-                    || orderStatus == BrokerOrderStatus.PARTIALLY_FILLED)
-                    ? Math.max(0L, (long) requested - confirmedFilled) : 0L;
-            reservedByOtherSells += remaining;
+            boolean live = orderStatus == BrokerOrderStatus.OPEN
+                    || orderStatus == BrokerOrderStatus.PARTIALLY_FILLED
+                    || orderStatus == BrokerOrderStatus.TRIGGER_PENDING;
+            if (live) reservedByOtherSells += Math.max(0L, (long) requested - confirmedFilled);
         }
-
         return (long) brokerInventory - reservedByOtherSells >= requestedQty;
     }
 

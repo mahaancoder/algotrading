@@ -65,6 +65,11 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteCancel] HTTP 429 for orderId=" + orderId + "; cancel was not retried.");
+                return;
+            }
 
             // Check for rate limit error
             try {
@@ -104,17 +109,26 @@ public class OrderServiceV2 {
 
     public String placeRoutedSell(Position position, String symbol, int qty, double price,
                                   boolean isHolding, String strategy) {
-        if (!com.satyam.trading2.order.SellOrderAuthorizationContext.isAuthorized()) {
-            System.err.println("🛑 [placeRoutedSell] Refusing SELL without BrokerOrderRouter authorization.");
-            return null;
-        }
+        return placeRoutedSell(position, symbol, qty, price, 0, "LIMIT", isHolding, strategy);
+    }
+
+    /** Position-aware Kite SELL entry point for LIMIT and broker-native SL-LIMIT. */
+    public String placeRoutedSell(Position position, String symbol, int qty, double price,
+                                  double triggerPrice, String orderType,
+                                  boolean isHolding, String strategy) {
+        if (!com.satyam.trading2.order.SellOrderAuthorizationContext.isAuthorized()) return null;
         if (position == null || symbol == null || qty <= 0 || strategy == null
-                || !symbol.equalsIgnoreCase(position.getSymbol())) {
-            System.err.println("🛑 [placeRoutedSell] Invalid Position-aware SELL request.");
+                || !symbol.equalsIgnoreCase(position.getSymbol())
+                || !Double.isFinite(price) || price <= 0
+                || !("LIMIT".equalsIgnoreCase(orderType) || "SL".equalsIgnoreCase(orderType))
+                || ("SL".equalsIgnoreCase(orderType)
+                    && (!Double.isFinite(triggerPrice) || triggerPrice <= price))) {
+            System.err.println("[placeRoutedSell] Invalid Position-aware SELL request for " + symbol);
             return null;
         }
         String product = isHolding ? "CNC" : "MIS";
-        return placeOrderInternal(symbol, "SELL", "LIMIT", qty, price, 0, product, strategy);
+        return placeOrderInternal(symbol, "SELL", orderType.toUpperCase(Locale.ROOT),
+                qty, price, triggerPrice, product, strategy);
     }
 
     private String placeOrderInternal(String symbol, String side, String type, int qty, double price, double trigger, String product, String strategy) {
@@ -149,6 +163,13 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteOrder] HTTP 429 for " + symbol + " " + side
+                        + "; submission not retried. Reconcile order book before retrying.");
+                return null;
+            }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) return null;
             JsonNode json = objectMapper.readTree(response.body());
 
             // Check for API errors
@@ -168,6 +189,7 @@ public class OrderServiceV2 {
                 return null;
             }
 
+            rateLimiter.recordSuccessfulResponse();
             return json.get("data").get("order_id").asText();
 
         } catch (Exception e) {
@@ -383,48 +405,73 @@ public class OrderServiceV2 {
     }
 
     /**
-     * Fresh Kite-confirmed net inventory. Null means the API response could not
-     * be trusted; zero is returned only for a successful response with no row.
-     * For CNC holdings we deliberately count settled quantity only.
+     * Kite-confirmed sellable inventory. CNC quantities use settled, T1 and
+     * collateral buckets consistent with the holdings sync; malformed fields fail closed.
      */
-    public Integer getNetSellableQuantity(String symbol, boolean holding) {
-        if (symbol == null || symbol.trim().isEmpty()) return null;
+    /**
+     * Fetch one complete broker-confirmed inventory snapshot for a product.
+     * Null means unavailable/malformed; an absent symbol in a valid snapshot is zero.
+     */
+    public Map<String, Integer> getNetSellableQuantities(boolean holding) {
         try {
-            rateLimiter.acquire("fetchSellableInventory");
+            rateLimiter.acquire(holding ? "fetchSellableHoldings" : "fetchSellablePositions");
             String endpoint = holding ? "/portfolio/holdings" : "/portfolio/positions";
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(kiteConfig.getBaseUrl() + endpoint))
                     .header("X-Kite-Version", "3")
                     .header("Authorization", kiteConfig.getAuthHeader())
+                    .timeout(java.time.Duration.ofSeconds(3))
                     .GET().build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteInventory] HTTP 429 on " + endpoint + "; snapshot unavailable.");
+                return null;
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) return null;
             JsonNode root = objectMapper.readTree(response.body());
-            if (!"success".equals(root.path("status").asText())) return null;
+            if (root == null || !"success".equals(root.path("status").asText())) return null;
+            rateLimiter.recordSuccessfulResponse();
             JsonNode rows = holding ? root.path("data") : root.path("data").path("net");
             if (!rows.isArray()) return null;
+            Map<String, Integer> quantities = new HashMap<>();
             for (JsonNode row : rows) {
-                if (!symbol.equalsIgnoreCase(row.path("tradingsymbol").asText())) continue;
+                if (!holding && !"MIS".equalsIgnoreCase(row.path("product").asText())) continue;
+                String symbol = row.path("tradingsymbol").asText(null);
+                if (symbol == null || symbol.trim().isEmpty()) return null;
+                int quantity;
                 if (holding) {
-                    // Use the same broker-reported inventory buckets as getHoldings():
-                    // settled/free quantity + T1 quantity + pledged collateral quantity.
-                    // Kite reports collateral_quantity separately from free quantity, so
-                    // it must be included once. used_quantity is a reporting field for
-                    // quantities sold from the net holding; quantity is already the
-                    // current quantity and must not be decremented a second time.
-                    Integer sellableQuantity = calculateKiteSellableHoldingQuantity(row);
-                    return sellableQuantity;
+                    Integer sellable = calculateKiteSellableHoldingQuantity(row);
+                    if (sellable == null) return null;
+                    quantity = sellable;
+                } else {
+                    if (!"MIS".equalsIgnoreCase(row.path("product").asText())) continue;
+                    JsonNode qty = row.get("quantity");
+                    if (qty == null || !qty.canConvertToInt()) return null;
+                    quantity = Math.max(0, qty.asInt());
                 }
-                if (!"MIS".equalsIgnoreCase(row.path("product").asText())) continue;
-                JsonNode qty = row.get("quantity");
-                if (qty == null || !qty.canConvertToInt()) return null;
-                return Math.max(0, qty.asInt());
+                String key = symbol.trim().toUpperCase(Locale.ROOT);
+                Integer previous = quantities.putIfAbsent(key, quantity);
+                if (previous != null) {
+                    long combined = (long) previous + quantity;
+                    if (combined > Integer.MAX_VALUE) return null;
+                    quantities.put(key, (int) combined);
+                }
             }
-            return 0;
+            return quantities;
         } catch (Exception e) {
-            System.err.println("⚠️ Unable to confirm Kite sellable inventory for " + symbol + ": " + e.getMessage());
+            System.err.println("[KiteInventory] Authoritative snapshot failed ("
+                    + (holding ? "CNC" : "MIS") + "): " + e.getMessage());
             return null;
         }
+    }
+
+    /** Fresh per-symbol confirmation used by SELL authorization; never uses audit cache. */
+    public Integer getNetSellableQuantity(String symbol, boolean holding) {
+        if (symbol == null || symbol.trim().isEmpty()) return null;
+        Map<String, Integer> snapshot = getNetSellableQuantities(holding);
+        return snapshot == null ? null
+                : snapshot.getOrDefault(symbol.trim().toUpperCase(Locale.ROOT), 0);
     }
 
     /**
@@ -601,13 +648,17 @@ public class OrderServiceV2 {
                 query.append("i=").append(encodeKiteQueryValue(symbols.get(i)));
             }
             String url = kiteConfig.getBaseUrl() + "/quote?" + query;
+            rateLimiter.acquire("quote.yesterdayHigh");
             HttpRequest request = HttpRequest.newBuilder().uri(URI.create(url)).header("X-Kite-Version", "3").header("Authorization", kiteConfig.getAuthHeader()).GET().build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) { rateLimiter.tripCircuitBreaker(15000L); return result; }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) return result;
 
             JsonNode json = objectMapper.readTree(response.body());
             if (!"success".equals(json.get("status").asText())) {
                 return result;
             }
+            rateLimiter.recordSuccessfulResponse();
             JsonNode data = json.get("data");
             for (String symbol : symbols) {
                 JsonNode sNode = data.get(symbol);
@@ -642,6 +693,7 @@ public class OrderServiceV2 {
             }
 
             String url = kiteConfig.getBaseUrl() + "/quote?" + query;
+            rateLimiter.acquire("quote.instrumentData");
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .header("X-Kite-Version", "3")
@@ -650,11 +702,14 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) { rateLimiter.tripCircuitBreaker(15000L); return result; }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) return result;
             JsonNode json = objectMapper.readTree(response.body());
 
             if (!"success".equals(json.get("status").asText())) {
                 return result;
             }
+            rateLimiter.recordSuccessfulResponse();
 
             JsonNode data = json.get("data");
             for (String symbol : symbols) {
@@ -753,6 +808,11 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteHoldings] HTTP 429; authoritative snapshot unavailable.");
+                return null;
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 System.err.println("❌ Kite holdings request failed with HTTP " + response.statusCode());
                 return null;
@@ -768,6 +828,7 @@ public class OrderServiceV2 {
                 return null;
             }
 
+            rateLimiter.recordSuccessfulResponse();
             // Parse the data array
             JsonNode data = json.get("data");
 
@@ -867,6 +928,11 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KitePositions] HTTP 429; authoritative snapshot unavailable.");
+                return null;
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 System.err.println("❌ [KiteSnapshot][MIS] /portfolio/positions failed: HTTP " + response.statusCode()
                         + ", body=" + abbreviate(response.body(), 500));
@@ -878,6 +944,7 @@ public class OrderServiceV2 {
                         + (json == null ? "empty JSON response" : json.path("message").asText("missing/unsuccessful status")));
                 return null;
             }
+            rateLimiter.recordSuccessfulResponse();
             JsonNode data = json.get("data");
             if (data == null || !data.isObject() || !data.has("day") || !data.get("day").isArray()) {
                 System.err.println("❌ [KiteSnapshot][MIS] /portfolio/positions response is missing data.day array; rejecting snapshot.");
@@ -974,6 +1041,13 @@ public class OrderServiceV2 {
 
             HttpResponse<String> response =
                     httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                throw new RuntimeException("Kite HTTP 429 while converting " + symbol + "; no retry was attempted.");
+            }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new RuntimeException("Kite HTTP " + response.statusCode() + " while converting " + symbol);
+            }
 
             // Validate response
             JsonNode json = objectMapper.readTree(response.body());
@@ -1025,6 +1099,11 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteOrders] HTTP 429; order-book snapshot unavailable.");
+                return null;
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 System.err.println("❌ Kite order-book request failed with HTTP " + response.statusCode());
                 return null;
@@ -1037,6 +1116,7 @@ public class OrderServiceV2 {
                 return null;
             }
 
+            rateLimiter.recordSuccessfulResponse();
             JsonNode data = json.get("data");
             if (data == null || !data.isArray()) {
                 System.err.println("❌ Kite order-book response has no valid data array");
@@ -1076,6 +1156,12 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteOrders] Legacy order-book request received HTTP 429.");
+                return orders;
+            }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) return orders;
             JsonNode json = objectMapper.readTree(response.body());
             if (!"success".equals(json.get("status").asText())) {
                 return orders;
@@ -1101,6 +1187,7 @@ public class OrderServiceV2 {
         List<Instrument> instruments = new ArrayList<>();
         try {
 
+            rateLimiter.acquire("instruments.download");
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(kiteConfig.getBaseUrl() + "/instruments"))
                     .header("X-Kite-Version", "3")
@@ -1109,7 +1196,10 @@ public class OrderServiceV2 {
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) { rateLimiter.tripCircuitBreaker(15000L); return instruments; }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) return instruments;
 
+            rateLimiter.recordSuccessfulResponse();
             // The response is in CSV format, not JSON
             // Parse CSV using OpenCSV library
             instruments = new CsvToBeanBuilder<Instrument>(new StringReader(response.body()))
