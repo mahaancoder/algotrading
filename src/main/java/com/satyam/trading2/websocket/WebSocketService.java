@@ -11,6 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.scheduling.annotation.Scheduled;
 import com.zerodhatech.ticker.KiteTicker;
+import com.zerodhatech.kiteconnect.kitehttp.exceptions.KiteException;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -182,9 +183,13 @@ public class WebSocketService {
             }
         });
 
-        ticker.setTryReconnection(true);
-        ticker.setMaximumRetries(10);
-        ticker.setMaximumRetryInterval(30);
+        try {
+            ticker.setTryReconnection(true);
+            ticker.setMaximumRetries(10);
+            ticker.setMaximumRetryInterval(30);
+        } catch (KiteException e) {
+            throw new IllegalStateException("Could not configure Kite WebSocket reconnection", e);
+        }
         ticker.connect();
     }
 
