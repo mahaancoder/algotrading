@@ -62,6 +62,9 @@ public class DashboardController {
     @Autowired
     private MomentumTrailingExitService momentumTrailingExitService;
 
+    @Autowired
+    private ReconciliationService reconciliationService;
+
     @Value("${trading.paper.mode:false}")
     private boolean paperMode;
 
@@ -172,6 +175,41 @@ public class DashboardController {
         Map<String, Object> result = marginFetchScheduler.refreshNow();
         return Boolean.TRUE.equals(result.get("success"))
                 ? ResponseEntity.ok(result) : ResponseEntity.status(503).body(result);
+    }
+
+    /**
+     * Manually refresh Kite MIS positions and CNC holdings using the same
+     * validated inventory + order-book reconciliation used by the scheduler.
+     * This intentionally does not recreate legacy target orders.
+     */
+    @PostMapping("/api/positions/refresh")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> refreshPositions() {
+        Map<String, Object> response = new HashMap<>();
+        try {
+            boolean success = reconciliationService.syncBrokerPositions(false);
+            response.put("success", success);
+            response.put("broker", "KITE");
+            response.put("timestamp", System.currentTimeMillis());
+            if (success) {
+                long openKitePositions = positionManager.getAllOpenPositions().stream()
+                        .filter(Objects::nonNull)
+                        .filter(p -> "KITE".equalsIgnoreCase(p.getBroker() == null ? "KITE" : p.getBroker()))
+                        .filter(Position::isOpen)
+                        .count();
+                response.put("openPositions", openKitePositions);
+                response.put("message", "Kite MIS positions, CNC holdings and SELL order states refreshed. Trailing manager will process the reconciled positions on its next cycle.");
+                return ResponseEntity.ok(response);
+            }
+            response.put("message", "Kite position refresh failed validation. Local positions were retained; check broker snapshot diagnostics.");
+            return ResponseEntity.status(503).body(response);
+        } catch (Exception e) {
+            response.put("success", false);
+            response.put("broker", "KITE");
+            response.put("timestamp", System.currentTimeMillis());
+            response.put("message", "Kite position refresh failed: " + e.getMessage());
+            return ResponseEntity.status(503).body(response);
+        }
     }
 
     // ═══════════════════════════════════════════════════════════════════════
