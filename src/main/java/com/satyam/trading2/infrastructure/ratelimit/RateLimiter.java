@@ -79,7 +79,9 @@ public class RateLimiter {
         if (name.contains("historical")) return Bucket.HISTORICAL;
         if (name.contains("quote") || name.contains("previousclose")
                 || name.contains("circuitlimit")) return Bucket.QUOTE;
-        if (name.contains("placeorder") || name.contains("orderplacement")) return Bucket.ORDER_PLACE;
+        if (name.contains("placeorder") || name.contains("orderplacement")
+                || name.contains("cancelorder") || name.contains("modifyorder")
+                || name.contains("updateorder")) return Bucket.ORDER_PLACE;
         return Bucket.OTHER;
     }
 
