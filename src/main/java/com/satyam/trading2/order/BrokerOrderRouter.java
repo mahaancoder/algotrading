@@ -317,7 +317,7 @@ public class BrokerOrderRouter {
 
     /** Fetch one Kite order-book snapshot and resolve the requested order from it. */
     private Order findKiteOrder(String orderId) {
-        List<Order> snapshot = orderServiceV2.fetchOrders();
+        List<Order> snapshot = orderServiceV2.fetchOrdersSnapshot();
         if (snapshot == null) return null;
         return snapshot.stream()
                 .filter(java.util.Objects::nonNull)
@@ -453,8 +453,17 @@ public class BrokerOrderRouter {
             long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMillis);
             long lastCancelAttempt = 0L;
             do {
-                BrokerOrderStatus status = getOrderStatus(position, orderId);
-                Integer filled = getFilledQuantity(position, orderId);
+                BrokerOrderStatus status;
+                Integer filled;
+                if (isKite(position)) {
+                    Order kiteOrder = findKiteOrder(orderId);
+                    status = kiteOrder == null ? null : mapKiteStatus(
+                            kiteOrder.getStatus(), kiteOrder.getFilledQuantity(), kiteOrder.getQuantity());
+                    filled = kiteOrder == null ? null : kiteOrder.getFilledQuantity();
+                } else {
+                    status = getOrderStatus(position, orderId);
+                    filled = getFilledQuantity(position, orderId);
+                }
                 if (status == BrokerOrderStatus.CANCELLED || status == BrokerOrderStatus.REJECTED
                         || status == BrokerOrderStatus.COMPLETE) {
                     return retireAfterReconciledFill(position, orderId, status, filled);
