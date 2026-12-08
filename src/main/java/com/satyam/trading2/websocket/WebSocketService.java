@@ -9,12 +9,16 @@ import com.satyam.trading2.strategy.StrategyEngine;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.scheduling.annotation.Scheduled;
 import com.zerodhatech.ticker.KiteTicker;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -49,6 +53,9 @@ public class WebSocketService {
     // context-build + strategy-evaluate + execute path is gated by this window.
     private final Map<String, Long> lastStrategyEvalMs = new ConcurrentHashMap<>();
     private static final long STRATEGY_EVAL_INTERVAL_MS = 250;
+    private volatile KiteTicker activeTicker;
+    private final Set<Long> fullModeTokens = ConcurrentHashMap.newKeySet();
+    private final Map<String, Long> lastExchangeTickTimestamp = new ConcurrentHashMap<>();
 
 
     public void startTicker(String apiKey, String accessToken) {
@@ -64,12 +71,15 @@ public class WebSocketService {
             System.out.println("📡 Subscribing to " + tokens.size() + " instruments...");
             ticker.subscribe(tokens);
             ticker.setMode(tokens, KiteTicker.modeQuote);
+            activeTicker = ticker;
+            refreshTrailingTickModes();
             System.out.println("✅ Subscribed to " + tokens.size() + " instruments");
         });
 
         ticker.setOnTickerArrivalListener(ticks -> {
             if (ticks == null || ticks.isEmpty()) return;
             final long batchArrivalNanos = System.nanoTime();
+            Set<Object> outOfOrderTicks = Collections.newSetFromMap(new IdentityHashMap<>());
 
             // Protective trailing gets first access to every tick in this broker
             // batch, in list order, before strategy/candle/dashboard work.
@@ -79,6 +89,23 @@ public class WebSocketService {
                 String symbol = instrument.getTradingSymbol();
                 double price = tick.getLastTradedPrice();
                 if (!Double.isFinite(price) || price <= 0) continue;
+                java.util.Date exchangeTimestamp = tick.getTickTimestamp();
+                if (fullModeTokens.contains(tick.getInstrumentToken()) && exchangeTimestamp != null) {
+                    long exchangeMillis = exchangeTimestamp.getTime();
+                    Long previousExchangeMillis = lastExchangeTickTimestamp.get(symbol);
+                    if (previousExchangeMillis != null && exchangeMillis < previousExchangeMillis) {
+                        outOfOrderTicks.add(tick);
+                        log.warn("[KiteTick] Ignoring out-of-order exchange tick symbol={} tickTime={} lastAcceptedTime={}",
+                                symbol, exchangeTimestamp, new java.util.Date(previousExchangeMillis));
+                        continue;
+                    }
+                    lastExchangeTickTimestamp.merge(symbol, exchangeMillis, Math::max);
+                    long deliveryDelayMs = System.currentTimeMillis() - exchangeMillis;
+                    if (deliveryDelayMs > 1500L) {
+                        log.warn("[KiteTick] delayed exchange tick symbol={} deliveryDelayMs={} exchangeTime={}",
+                                symbol, deliveryDelayMs, exchangeTimestamp);
+                    }
+                }
                 LatestPriceHelper.updatePrice(symbol, price);
                 long started = System.nanoTime();
                 momentumTrailingExitService.onPriceTick(symbol, price);
@@ -104,6 +131,7 @@ public class WebSocketService {
             // Non-protective processing starts only after every tick in this batch
             // has been delivered to the trailing state machine.
             for (var tick : ticks) {
+                if (outOfOrderTicks.contains(tick)) continue;
                 Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
                 if (instrument == null || instrument.getTradingSymbol() == null) continue;
                 String symbol = instrument.getTradingSymbol();
@@ -136,7 +164,57 @@ public class WebSocketService {
             }
         });
 
+        ticker.setTryReconnection(true);
+        ticker.setMaximumRetries(10);
+        ticker.setMaximumRetryInterval(30);
         ticker.connect();
+    }
+
+    /**
+     * Give active Kite intraday positions exchange-timestamped FULL ticks while
+     * keeping the broad Nifty universe in lighter QUOTE mode. This makes delayed
+     * and out-of-order updates detectable without multiplying full-depth traffic
+     * for every subscribed instrument.
+     */
+    @Scheduled(fixedDelay = 1000L)
+    public void refreshTrailingTickModes() {
+        KiteTicker ticker = activeTicker;
+        if (ticker == null) return;
+        Set<Long> desired = new java.util.HashSet<>();
+        for (Position position : positionManager.getAllOpenPositions()) {
+            if (position == null || !position.isOpen() || position.isExitProcessed()
+                    || position.getPositionType() != Position.PositionType.INTRADAY
+                    || (position.getBroker() != null && !"KITE".equalsIgnoreCase(position.getBroker()))) {
+                continue;
+            }
+            Instrument instrument = Nifty500Stocks.Nifty500SymbolToInstrument.get(position.getSymbol());
+            if (instrument == null || instrument.getInstrumentToken() == null) continue;
+            try {
+                desired.add(Long.valueOf(instrument.getInstrumentToken()));
+            } catch (NumberFormatException ignored) {
+                log.warn("[KiteTick] Invalid instrument token for active position {}", position.getSymbol());
+            }
+        }
+
+        Set<Long> addFull = new java.util.HashSet<>(desired);
+        addFull.removeAll(fullModeTokens);
+        if (!addFull.isEmpty()) {
+            ticker.setMode(new ArrayList<>(addFull), KiteTicker.modeFull);
+            fullModeTokens.addAll(addFull);
+            log.info("[KiteTick] Enabled exchange-timestamped FULL mode for {} active Kite position symbols", addFull.size());
+        }
+
+        Set<Long> restoreQuote = new java.util.HashSet<>(fullModeTokens);
+        restoreQuote.removeAll(desired);
+        if (!restoreQuote.isEmpty()) {
+            ticker.setMode(new ArrayList<>(restoreQuote), KiteTicker.modeQuote);
+            fullModeTokens.removeAll(restoreQuote);
+            for (Long token : restoreQuote) {
+                Instrument instrument = Nifty500Stocks.Nifty500tokenToInstrument.get(token);
+                if (instrument != null) lastExchangeTickTimestamp.remove(instrument.getTradingSymbol());
+            }
+            log.debug("[KiteTick] Restored QUOTE mode for {} inactive position symbols", restoreQuote.size());
+        }
     }
 
     private void updatePriceEverywhere(String symbol, double price) {
