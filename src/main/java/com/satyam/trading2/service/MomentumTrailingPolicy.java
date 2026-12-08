@@ -147,7 +147,7 @@ public final class MomentumTrailingPolicy {
             return "momentum.trailing.live-enabled=false (shadow mode only)";
         }
         if (!isManagedPosition(position, orders)) return "BUY order attribution is incomplete or does not match Dip-Accumulator-Momentum";
-        String configuredCost = environment.getProperty("momentum.trailing.round-trip-cost-percent.KITE");
+        String configuredCost = environment.getProperty("momentum.trailing.round-trip-cost-percent.KITE", "0.0");
         if (configuredCost == null || configuredCost.trim().isEmpty()) {
             return "momentum.trailing.round-trip-cost-percent.KITE is missing";
         }

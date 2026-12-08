@@ -1091,7 +1091,7 @@ public class MomentumTrailingExitService {
 
     private double netBreakEven(Position position) {
         String key = "momentum.trailing.round-trip-cost-percent." + brokerOf(position);
-        String configured = environment.getProperty(key);
+        String configured = environment.getProperty(key, "0.0");
         if (configured == null || configured.trim().isEmpty()) return -1;
         try {
             double percent = Double.parseDouble(configured.trim());
@@ -1103,7 +1103,7 @@ public class MomentumTrailingExitService {
     }
 
     private String brokerOf(Position position) {
-        return position.getBroker() != null ? position.getBroker() : "KITE";
+        return position.getBroker() != null ? position.getBroker().trim().toUpperCase(java.util.Locale.ROOT) : "KITE";
     }
 
     private double tickSize(String symbol) {

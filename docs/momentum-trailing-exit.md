@@ -34,13 +34,13 @@ momentum.trailing.state-file=/home/ec2-user/momentum_trailing_state.json
 
 For shadow-only operation, explicitly set `momentum.trailing.live-enabled=false`. In this shadow mode, existing fixed-target and legacy EOD handling remain active; the new service only records the trailing state.
 
-Live order placement is enabled by default in this branch when both flags are true and a Kite-specific estimated all-in round-trip cost percentage is configured, for example:
+Live order placement is enabled when both flags are true. The Kite round-trip-cost percentage defaults to `0.0`, which means the trailing floor is gross break-even (average BUY fill price), not a claim that trading charges are zero. This avoids blocking every protective SL-LIMIT when the optional cost estimate is absent. To enforce a net break-even floor, configure a positive, account-calibrated estimate:
 
 ```properties
-momentum.trailing.round-trip-cost-percent.KITE=<configured-estimate>
+momentum.trailing.round-trip-cost-percent.KITE=${KITE_ROUND_TRIP_COST_PERCENT:0.0}
 ```
 
-The percentage is an estimate used to calculate the break-even floor; it is not a broker-generated exact charges quote. Do not enable live trading until it is calibrated against actual contract notes/charges. Set the MIS square-off deadline per broker; the 15:20 fallback is not a verified universal broker deadline.
+The percentage is an estimate used to calculate the break-even floor; it is not a broker-generated exact charges quote. With the default `0.0`, the stop limit must remain at/above gross break-even. Set `KITE_ROUND_TRIP_COST_PERCENT` (or the Spring property) to a positive value calibrated against actual contract notes if a net-of-cost floor is required. The initial stop is still only submitted after the configured price-recovery activation threshold. Set the MIS square-off deadline per broker; the 15:20 fallback is not a verified universal broker deadline.
 
 ## Broker and market-data limitations
 
