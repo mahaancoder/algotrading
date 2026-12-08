@@ -129,7 +129,7 @@ public class BrokerOrderRouter {
         for (java.time.format.DateTimeFormatter format : formats) {
             try {
                 return java.time.LocalDateTime.parse(timestamp, format)
-                        .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+                        .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli();
             } catch (java.time.format.DateTimeParseException ignored) {
                 // Try Kite's alternate timestamp format.
             }
