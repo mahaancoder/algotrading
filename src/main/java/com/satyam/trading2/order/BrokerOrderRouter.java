@@ -613,8 +613,9 @@ public class BrokerOrderRouter {
                     brokerFilled, brokerOrder.getQuantity());
             PendingOrder tracked = pendingOrderRepository
                     .findByBrokerAndBrokerOrderId("KITE", brokerOrderId).orElse(null);
-            if (tracked != null && tracked.getPositionType() != requestedPosition.getPositionType()) {
-                System.err.println("[BrokerOrderRouter] Broker SELL ledger product mismatch for " + brokerOrderId);
+            if (tracked != null && (tracked.getSide() != TradeSide.SELL
+                    || tracked.getPositionType() != requestedPosition.getPositionType())) {
+                System.err.println("[BrokerOrderRouter] Broker SELL ledger side/product mismatch for " + brokerOrderId);
                 return false;
             }
 
