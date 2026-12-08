@@ -184,6 +184,7 @@ public class OrderServiceV2 {
                 return null;
             }
 
+            rateLimiter.recordSuccessfulResponse();
             return json.get("data").get("order_id").asText();
 
         } catch (Exception e) {
@@ -426,6 +427,7 @@ public class OrderServiceV2 {
             if (response.statusCode() < 200 || response.statusCode() >= 300) return null;
             JsonNode root = objectMapper.readTree(response.body());
             if (root == null || !"success".equals(root.path("status").asText())) return null;
+            rateLimiter.recordSuccessfulResponse();
             JsonNode rows = holding ? root.path("data") : root.path("data").path("net");
             if (!rows.isArray()) return null;
             Map<String, Integer> quantities = new HashMap<>();
@@ -1082,6 +1084,7 @@ public class OrderServiceV2 {
                 return null;
             }
 
+            rateLimiter.recordSuccessfulResponse();
             JsonNode data = json.get("data");
             if (data == null || !data.isArray()) {
                 System.err.println("❌ Kite order-book response has no valid data array");
