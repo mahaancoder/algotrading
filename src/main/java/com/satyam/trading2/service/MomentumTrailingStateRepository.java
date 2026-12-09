@@ -46,18 +46,6 @@ public class MomentumTrailingStateRepository {
         String fingerprint = position.getBuyOrderIds() == null ? ""
                 : position.getBuyOrderIds().stream().filter(java.util.Objects::nonNull)
                     .sorted().collect(java.util.stream.Collectors.joining("|"));
-        // Fast read path: the vast majority of market ticks reuse the same
-        // in-memory state and fingerprint. Avoid contending on the repository-wide
-        // persistence lock for those reads.
-        MomentumTrailingState cached = states.get(key);
-        boolean newTradingPosition = cached != null
-                && !tradingDate.equals(cached.getTradingDate())
-                && !fingerprint.isEmpty()
-                && !fingerprint.equals(cached.getPositionFingerprint());
-        boolean fingerprintChanged = cached != null && !fingerprint.isEmpty()
-                && !fingerprint.equals(cached.getPositionFingerprint());
-        if (cached != null && !newTradingPosition && !fingerprintChanged) return cached;
-
         synchronized (lock) {
             MomentumTrailingState state = states.get(key);
             if (state == null || (!tradingDate.equals(state.getTradingDate())
