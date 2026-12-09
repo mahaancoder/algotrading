@@ -38,23 +38,16 @@ public class BrokerOrderRouter {
 
     /** The ExecutionRoute that owns this position (defaults to KITE). */
     public ExecutionRoute routeOf(Position position) {
-        if (position != null && position.getExecutionRoute() != null) {
-            return position.getExecutionRoute();
+        if (position == null) return null;
+        if (position.getExecutionRoute() != null) return position.getExecutionRoute();
+        String broker = position.getBroker();
+        if (broker == null || broker.trim().isEmpty()) return ExecutionRoute.KITE;
+        try {
+            return ExecutionRoute.valueOf(broker.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            // An explicit unknown broker label is not a legacy Kite row: fail closed.
+            return null;
         }
-        if (position != null && position.getBroker() != null) {
-            try {
-                return ExecutionRoute.valueOf(position.getBroker().trim().toUpperCase(java.util.Locale.ROOT));
-            } catch (IllegalArgumentException ignored) {
-                // Legacy/unknown broker labels default only when no known route can be inferred.
-            }
-        }
-        return ExecutionRoute.KITE;
-    }
-
-    /** Broker name string for this position (defaults to KITE). */
-    public String brokerOf(Position position) {
-        return position.getBroker() != null
-                ? position.getBroker().trim().toUpperCase(java.util.Locale.ROOT) : routeOf(position).name();
     }
 
     /** True if this position is owned by Kite (uses OrderServiceV2). */
