@@ -73,16 +73,19 @@ public class OrderCompletionProcessor {
     // ─────────────────────────────────────────────────────────────────────
 
     private com.satyam.trading2.broker.ExecutionRoute routeOf(Position position) {
+        if (position == null) return null;
         if (position.getExecutionRoute() != null) return position.getExecutionRoute();
-        if (position.getBroker() != null) {
-            try {
-                return com.satyam.trading2.broker.ExecutionRoute.valueOf(
-                        position.getBroker().trim().toUpperCase(java.util.Locale.ROOT));
-            } catch (IllegalArgumentException ignored) {
-                // Legacy/unknown broker labels use the backward-compatible default.
-            }
+        String broker = position.getBroker();
+        if (broker == null || broker.trim().isEmpty()) {
+            return com.satyam.trading2.broker.ExecutionRoute.KITE;
         }
-        return com.satyam.trading2.broker.ExecutionRoute.KITE;
+        try {
+            return com.satyam.trading2.broker.ExecutionRoute.valueOf(
+                    broker.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            // An explicit unknown broker label must never be treated as Kite.
+            return null;
+        }
     }
 
     /** Cancel an order at the broker that owns the position. */
