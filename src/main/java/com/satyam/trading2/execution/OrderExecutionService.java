@@ -1,7 +1,7 @@
 package com.satyam.trading2.execution;
 
 import com.satyam.trading2.broker.Broker;
-import com.satyam.trading2.broker.BrokerRouter;
+import com.satyam.trading2.broker.KiteBrokerProvider;
 import com.satyam.trading2.broker.ExecutionRoute;
 import com.satyam.trading2.broker.model.BrokerOrderResponse;
 import com.satyam.trading2.broker.model.OrderRequest;
@@ -57,7 +57,7 @@ import static com.satyam.trading2.datamodel.Position.PositionType.HOLDING;
 @RequiredArgsConstructor
 public class OrderExecutionService {
 
-    private final BrokerRouter brokerRouter;
+    private final KiteBrokerProvider kiteBrokerProvider;
     private final RiskManager riskManager;
     private final PositionManager positionManager;
     private final PendingOrderRepository pendingOrderRepository;
@@ -176,7 +176,7 @@ public class OrderExecutionService {
         // Multi-broker group routing is intentionally removed. Existing non-Kite
         // positions are rejected above rather than silently split across brokers.
         ExecutionRoute route = ExecutionRoute.KITE;
-        Broker broker = brokerRouter.getBroker(ExecutionRoute.KITE);
+        Broker broker = kiteBrokerProvider.getBroker();
         if (broker == null) {
             signalAnalyticsService.recordSignal(signal, false,
                     "Kite broker adapter is unavailable", actualCapital);
