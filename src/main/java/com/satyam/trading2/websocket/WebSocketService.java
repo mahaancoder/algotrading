@@ -61,27 +61,9 @@ public class WebSocketService {
     private final Set<Long> fullModeTokens = ConcurrentHashMap.newKeySet();
     private final Map<String, Long> lastExchangeTickTimestamp = new ConcurrentHashMap<>();
     private final Set<String> missingFullTickTimestampWarnings = ConcurrentHashMap.newKeySet();
-    private final ThreadPoolExecutor nonProtectiveTickExecutor = new ThreadPoolExecutor(
-            1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(5000),
-            runnable -> {
-                Thread thread = new Thread(runnable, "kite-non-protective-ticks");
-                thread.setDaemon(true);
-                return thread;
-            }, (runnable, executor) -> {
-                if (executor.isShutdown()) {
-                    throw new java.util.concurrent.RejectedExecutionException("Kite tick worker is shutting down");
-                }
-                try {
-                    // Block the producer until queue capacity is available. Unlike
-                    // CallerRunsPolicy this preserves FIFO processing order under load.
-                    executor.getQueue().put(runnable);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new java.util.concurrent.RejectedExecutionException(
-                            "Interrupted while applying Kite tick backpressure", e);
-                }
-            });
-    private volatile long lastTickQueueWarningAt;
+    // Strategy and market-context work runs in parallel across the tick batch,
+    // as it did before the serialized-worker change. The trailing-exit pass above
+    // always completes first, so entry throughput cannot delay protective updates.
 
 
     public void startTicker(String apiKey, String accessToken) {
@@ -167,20 +149,14 @@ public class WebSocketService {
             }
 
             boolean killSwitchActive = killSwitchService.isActive();
-            // The remaining work is serialized on a dedicated worker. The queue is
-            // bounded; CallerRunsPolicy applies backpressure rather than dropping a
-            // tick task if the worker falls behind. Trailing has already seen the batch.
-            for (var tick : ticks) {
-                if (outOfOrderTicks.contains(tick)) continue;
-                nonProtectiveTickExecutor.execute(() -> processNonProtectiveTick(tick, killSwitchActive));
-            }
-            int queued = nonProtectiveTickExecutor.getQueue().size();
-            long now = System.currentTimeMillis();
-            if (queued > 1000 && now - lastTickQueueWarningAt > 5000L) {
-                lastTickQueueWarningAt = now;
-                log.warn("[KiteTick] Non-protective processing backlog queueDepth={} activeWorkers={}; trailing path remains prioritized",
-                        queued, nonProtectiveTickExecutor.getActiveCount());
-            }
+            // Do not serialize hundreds of symbols behind one worker: the opening
+            // momentum window is only five minutes. Preserve the previous parallel
+            // batch throughput while keeping trailing-exit processing strictly first.
+            ticks.parallelStream().forEach(tick -> {
+                if (!outOfOrderTicks.contains(tick)) {
+                    processNonProtectiveTick(tick, killSwitchActive);
+                }
+            });
         });
 
         try {
