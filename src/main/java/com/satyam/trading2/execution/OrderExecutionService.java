@@ -134,11 +134,8 @@ public class OrderExecutionService {
         }
 
         // ===== GATE 4: ACCUMULATION CHECK =====
-        // Check across ALL brokers — if a position exists anywhere for this
-        // symbol+strategy, accumulation rules apply. The stickiness override
-        // below will route to that broker. In MIS-only mode, positionStrategy is
-        // the #MIS key, so the forced-MIS leg accumulates into itself and ignores
-        // the holding entirely.
+        // Accumulate only into a Kite-owned position. Any explicit legacy
+        // non-Kite position blocks a new BUY rather than splitting inventory.
         Position existingPosition = findExistingKitePosition(symbol, positionStrategy);
         if (hasExistingNonKitePosition(symbol, positionStrategy)) {
             signalAnalyticsService.recordSignal(signal, false,
@@ -250,7 +247,6 @@ public class OrderExecutionService {
                 riskManager.releaseCapital(strategy, actualCapital, brokerName);
                 riskManager.releaseCapitalForSymbol(symbol, actualCapital);
                 String reason = response != null ? response.getRejectionReason() : "Broker returned null response";
-                // Surface EVERY broker rejection in the log. Previously this only
                 // Record every Kite broker rejection so failed submissions remain visible.
                 log.warn("❌ [OrderExecution] {} {} order REJECTED by {} → {}",
                         strategy, symbol, brokerName, reason);
