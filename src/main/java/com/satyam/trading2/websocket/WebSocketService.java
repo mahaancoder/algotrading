@@ -3,8 +3,9 @@ package com.satyam.trading2.websocket;
 import com.satyam.trading2.application.dto.PositionDto;
 import com.satyam.trading2.datamodel.*;
 import com.satyam.trading2.helpers.LatestPriceHelper;
-import com.satyam.trading2.service.*;
-import com.satyam.trading2.strategy.StrategyEngine;
+import com.satyam.trading2.service.KillSwitchService;
+import com.satyam.trading2.service.MomentumTrailingExitService;
+import com.satyam.trading2.service.StockSelectionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -30,7 +31,6 @@ import java.util.concurrent.ForkJoinPool;
 
 import static com.satyam.trading2.datamodel.Nifty500Stocks.getInstrumentFromToken;
 import static com.satyam.trading2.datamodel.Position.PositionType.HOLDING;
-import static com.satyam.trading2.helpers.LatestPriceHelper.getLatestPrice;
 import static com.satyam.trading2.risk.Exits.isExitedToday;
 import static com.satyam.trading2.risk.Exits.isSymbolExitedToday;
 import static com.satyam.trading2.risk.RejectedSymbols.isRejectedToday;
@@ -40,21 +40,10 @@ import static com.satyam.trading2.risk.RejectedSymbols.isRejectedToday;
 @RequiredArgsConstructor
 public class WebSocketService {
 
-    private final CandleAggregator candleAggregator;
-    private final MarketContextBuilder marketContextBuilder;
-    private final StrategyEngine strategyEngine;
-    private final ExecutionEngine executionEngine;
-    private final com.satyam.trading2.execution.OrderExecutionService orderExecutionService;
-    private final TradeMetricsCollector tradeMetricsCollector;
     private final com.satyam.trading2.domain.service.PositionManager positionManager;
     private final KillSwitchService killSwitchService;
     private final com.satyam.trading2.service.MomentumTrailingExitService momentumTrailingExitService;
 
-    // Per-symbol throttle for strategy evaluation. Price updates, candle
-    // aggregation and ATR checks still run on every tick; only the heavier
-    // context-build + strategy-evaluate + execute path is gated by this window.
-    private final Map<String, Long> lastStrategyEvalMs = new ConcurrentHashMap<>();
-    private static final long STRATEGY_EVAL_INTERVAL_MS = 250;
     private volatile KiteTicker activeTicker;
     private final Set<Long> fullModeTokens = ConcurrentHashMap.newKeySet();
     private final Map<String, Long> lastExchangeTickTimestamp = new ConcurrentHashMap<>();
@@ -167,41 +156,21 @@ public class WebSocketService {
         ticker.connect();
     }
 
+    /**
+     * Keep the latest LTP current for selection and operational views. BUY
+     * decisions are made by the scheduled momentum-selection cycle, not by
+     * evaluating strategies on every WebSocket tick.
+     */
     private void processNonProtectiveTick(com.zerodhatech.models.Tick tick, boolean killSwitchActive) {
         Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
         if (instrument == null || instrument.getTradingSymbol() == null) return;
         String symbol = instrument.getTradingSymbol();
         double price = tick.getLastTradedPrice();
         if (!Double.isFinite(price) || price <= 0) return;
-        if (killSwitchActive || killSwitchService.isActive()) {
-            updatePriceEverywhere(symbol, price);
-            return;
-        }
 
-        Nifty500Stocks.tradingSymbols.add(symbol);
-        long volume = tick.getVolumeTradedToday();
-        try {
-            updatePriceEverywhere(symbol, price);
-            candleAggregator.onTick(symbol, price, volume);
-            if (isSymbolExitedToday(symbol) || isRejectedToday(symbol)) return;
-            checkATRTargetForSymbol(symbol, price);
-            if (!orderExecutionService.isMisEnabledAtWebSocket()
-                    && !orderExecutionService.isCncEnabledAtWebSocket()) return;
-            long nowMs = System.currentTimeMillis();
-            Long lastEval = lastStrategyEvalMs.get(symbol);
-            if (lastEval != null && nowMs - lastEval < STRATEGY_EVAL_INTERVAL_MS) return;
-            lastStrategyEvalMs.put(symbol, nowMs);
-            MarketContext ctx = marketContextBuilder.build(symbol, tick);
-            if (ctx == null) return;
-            List<TradeSignal> signals = strategyEngine.evaluate(ctx);
-            if (signals != null && !signals.isEmpty()) {
-                for (TradeSignal signal : signals) {
-                    if (!orderExecutionService.isSignalProductEnabledAtWebSocket(signal)) continue;
-                    orderExecutionService.execute(signal, ctx);
-                }
-            }
-        } catch (Exception e) {
-            log.debug("Error processing tick for {}: {}", symbol, e.getMessage());
+        updatePriceEverywhere(symbol, price);
+        if (!killSwitchActive && !killSwitchService.isActive()) {
+            Nifty500Stocks.tradingSymbols.add(symbol);
         }
     }
 
@@ -258,34 +227,6 @@ public class WebSocketService {
 
     private void updatePriceEverywhere(String symbol, double price) {
         StockSelectionService.updateLtp(symbol, price);
-        TickWindow.addTickWindow(symbol, price);
     }
-
-    /**
-     * Check if the current price touches ATR target for any open positions of this symbol
-     * This is called for every tick received via websocket
-     */
-    private void checkATRTargetForSymbol(String symbol, double price) {
-        try {
-            // Get all positions for this symbol (across all strategies)
-            Map<String, Position> strategyPositions = positionManager.getPositionsForSymbol(symbol);
-
-            if (strategyPositions.isEmpty()) return;
-
-            // Check ATR target for each strategy's position
-            for (Map.Entry<String, Position> entry : strategyPositions.entrySet()) {
-                String strategy = entry.getKey();
-                Position position = entry.getValue();
-
-                // Only check for open intraday positions (not holdings)
-                if (position.isOpen() && position.getPositionType() == Position.PositionType.INTRADAY) {
-                    tradeMetricsCollector.checkAndUpdateATRTarget(symbol, strategy, price);
-                }
-            }
-        } catch (Exception e) {
-            // Silent fail - don't disrupt tick processing
-        }
-    }
-
 
 }
