@@ -10,7 +10,6 @@ import com.satyam.trading2.broker.model.ProductType;
 import com.satyam.trading2.broker.model.TransactionType;
 import com.satyam.trading2.datamodel.DipState;
 import com.satyam.trading2.datamodel.EntryType;
-import com.satyam.trading2.datamodel.MarketContext;
 import com.satyam.trading2.datamodel.PendingOrder;
 import com.satyam.trading2.datamodel.Position;
 import com.satyam.trading2.datamodel.TradeSignal;
@@ -20,14 +19,10 @@ import com.satyam.trading2.order.SellLifecycleLockRegistry;
 import com.satyam.trading2.risk.Exits;
 import com.satyam.trading2.risk.RejectedSymbols;
 import com.satyam.trading2.risk.RiskManager;
-import com.satyam.trading2.service.DefaultBrokerService;
 import com.satyam.trading2.service.DipAccumulatorService;
 import com.satyam.trading2.service.KillSwitchService;
 import com.satyam.trading2.service.ProductToggleService;
 import com.satyam.trading2.service.SignalAnalyticsService;
-import com.satyam.trading2.service.BrokerToggleService;
-import com.satyam.trading2.strategy.FilterEngine;
-import com.satyam.trading2.strategy.FilterResult;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -36,7 +31,6 @@ import java.io.IOException;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import static com.satyam.trading2.datamodel.Position.PositionType.HOLDING;
 
@@ -63,7 +57,6 @@ import static com.satyam.trading2.datamodel.Position.PositionType.HOLDING;
 @RequiredArgsConstructor
 public class OrderExecutionService {
 
-    private final FilterEngine filterEngine;
     private final BrokerRouter brokerRouter;
     private final RiskManager riskManager;
     private final PositionManager positionManager;
@@ -72,13 +65,8 @@ public class OrderExecutionService {
     private final SignalAnalyticsService signalAnalyticsService;
     private final KillSwitchService killSwitchService;
     private final ProductToggleService productToggleService;
-    private final BrokerToggleService brokerToggleService;
-    private final DefaultBrokerService defaultBrokerService;
     private final com.satyam.trading2.order.BrokerOrderRouter brokerOrderRouter;
 
-    // Keep this map only for compatibility with callers; actual execution locks
-    // come from the shared lifecycle registry so strategies cannot race the same symbol.
-    public final Map<String, MarketContext> symbolMarketContext = new ConcurrentHashMap<>();
 
     public Map<String, Object> getSymbolStrategyLocks() {
         return java.util.Collections.emptyMap();
@@ -93,40 +81,12 @@ public class OrderExecutionService {
     // BUY execution — the main entry point for strategies
     // ─────────────────────────────────────────────────────────────────────
 
-    public boolean isMisEnabledAtWebSocket() {
-        return productToggleService.isMisEnabled();
-    }
-
-    public boolean isCncEnabledAtWebSocket() {
-        return productToggleService.isCncEnabled();
-    }
-
-    /**
-     * WebSocket pre-filter: mirrors the exact product selection used by executeBuy()
-     * without recording a rejected signal in analytics/logs.
-     */
-    public boolean isSignalProductEnabledAtWebSocket(TradeSignal signal) {
-        if (signal == null || signal.getSymbol() == null || signal.getStrategyName() == null) {
-            return false;
-        }
-        if (productToggleService.isMisOnlyMode()) {
-            return productToggleService.isMisEnabled();
-        }
-        Position existingPosition = findExistingPositionAcrossBrokers(
-                signal.getSymbol(), signal.getStrategyName());
-        boolean isHolding = existingPosition != null
-                && existingPosition.getPositionType() == HOLDING;
-        return isHolding
-                ? productToggleService.isCncEnabled()
-                : productToggleService.isMisEnabled();
-    }
-
-    public String execute(TradeSignal signal, MarketContext ctx) throws Exception {
+    public String execute(TradeSignal signal) throws Exception {
         String symbol = signal.getSymbol();
         String strategy = signal.getStrategyName();
 
         synchronized (getSymbolStrategyLock(symbol, strategy)) {
-            return executeBuy(signal, ctx);
+            return executeBuy(signal);
         }
     }
 
@@ -134,7 +94,7 @@ public class OrderExecutionService {
     // any existing holding stored under the same strategy key. See MIS-only mode.
     private static final String MIS_ONLY_SUFFIX = "#MIS";
 
-    private String executeBuy(TradeSignal signal, MarketContext ctx) throws IOException {
+    private String executeBuy(TradeSignal signal) throws IOException {
         String symbol = signal.getSymbol();
         String strategy = signal.getStrategyName();
         double entry = signal.getEntryPrice();
@@ -179,7 +139,12 @@ public class OrderExecutionService {
         // below will route to that broker. In MIS-only mode, positionStrategy is
         // the #MIS key, so the forced-MIS leg accumulates into itself and ignores
         // the holding entirely.
-        Position existingPosition = findExistingPositionAcrossBrokers(symbol, positionStrategy);
+        Position existingPosition = findExistingKitePosition(symbol, positionStrategy);
+        if (hasExistingNonKitePosition(symbol, positionStrategy)) {
+            signalAnalyticsService.recordSignal(signal, false,
+                    "Existing position belongs to a non-Kite broker; refusing to split or reroute inventory", actualCapital);
+            return null;
+        }
         if (!isAccumulationAllowed(existingPosition, entry)) {
             signalAnalyticsService.recordSignal(signal, false, "Accumulation not allowed (price condition)", actualCapital);
             return null;
@@ -207,27 +172,17 @@ public class OrderExecutionService {
             return null;
         }
 
-        // ===== STEP 1.7: NO-TRADE VETO FILTER =====
-        // If the signal matches any no-trade rule, block the trade entirely
-        // (regardless of which broker group it would route to).
-        String noTradeReason = filterEngine.getNoTradeRejectionReason(signal);
-        if (noTradeReason != null) {
-//            System.out.println("🚫 [NoTradeFilter] " + symbol + " rejected - " + noTradeReason);
-            signalAnalyticsService.recordSignal(signal, false, noTradeReason, actualCapital);
+        // ===== STEP 2: KITE-ONLY EXECUTION =====
+        // Multi-broker group routing is intentionally removed. Existing non-Kite
+        // positions are rejected above rather than silently split across brokers.
+        ExecutionRoute route = ExecutionRoute.KITE;
+        Broker broker = brokerRouter.getBroker(ExecutionRoute.KITE);
+        if (broker == null) {
+            signalAnalyticsService.recordSignal(signal, false,
+                    "Kite broker adapter is unavailable", actualCapital);
             return null;
         }
-
-        // ===== STEP 2: DETERMINE BROKER FIRST (needed for broker-aware risk check) =====
-        // Stickiness uses positionStrategy so a forced-MIS leg sticks to the broker
-        // that owns the #MIS position, not the holding's broker.
-        ExecutionRoute route = determineBrokerRoute(signal, symbol, positionStrategy);
-        if (route == null) {
-            // Broker toggle rejection — existing position at a disabled broker, can't average
-            signalAnalyticsService.recordSignal(signal, false, "Broker disabled — cannot average existing position", actualCapital);
-            return null;
-        }
-        Broker broker = brokerRouter.getBrokerWithFallback(route);
-        String brokerName = broker.getBrokerName();
+        String brokerName = "KITE";
 
         // A previous BUY may still fill after this signal is evaluated. Block a
         // second BUY for the same broker/symbol until the first order is terminal.
@@ -327,7 +282,6 @@ public class OrderExecutionService {
 //            System.out.println("[OrderExecution] PendingOrder stored → key=" + brokerName + "::" + brokerOrderId
 //                    + " symbol=" + symbol + " side=BUY qty=" + qty);
 
-            symbolMarketContext.put(symbol, ctx);
             signalAnalyticsService.recordSignal(signal, true, null, actualCapital);
 
             // ===== STEP 7: CREATE/UPDATE DIP STATE =====
@@ -354,101 +308,32 @@ public class OrderExecutionService {
         }
     }
 
-    // ─────────────────────────────────────────────────────────────────────
-    // Broker route determination — filter + stickiness override
-    // ─────────────────────────────────────────────────────────────────────
-
     /**
-     * Determine which broker to route to.
-     *
-     * 1. Run FilterEngine to get the PREFERRED route (Group1→INDSTOCKS, etc).
-     * 2. STICKINESS OVERRIDE (Decision #2): if a Position already exists for
-     *    this symbol+strategy at ANY broker, route to THAT broker instead.
-     *    This ensures correct averaging — you can't average a position split
-     *    across two brokers.
-     * 3. BROKER TOGGLE: if the selected broker is disabled, fall back to KITE
-     *    for new positions. For stickiness (existing position at a disabled
-     *    broker), return null to signal rejection — can't average at a
-     *    disabled broker, and shouldn't split across brokers.
+     * Return only a Kite-owned open position. Legacy rows without broker
+     * metadata are treated as Kite because that was the pre-router default.
      */
-    private ExecutionRoute determineBrokerRoute(TradeSignal signal, String symbol, String strategy) {
-        FilterResult filterResult = filterEngine.evaluate(signal);
-        ExecutionRoute preferredRoute = filterResult.getExecutionRoute();
-
-        // DEFAULT BROKER OVERRIDE: when the signal matched NEITHER group filter,
-        // the route defaults to KITE. Allow the operator to pick a different
-        // default broker (INDSTOCKS/SHOONYA) from the dashboard for the day.
-        // Group1/Group2 matches are untouched — this only replaces the KITE
-        // fallback, and only if the chosen default is enabled + available.
-        if (preferredRoute == ExecutionRoute.KITE) {
-            ExecutionRoute configuredDefault = defaultBrokerService.getDefaultRoute();
-            if (configuredDefault != ExecutionRoute.KITE
-                    && brokerRouter.isAvailable(configuredDefault)
-                    && brokerToggleService.isEnabled(configuredDefault)) {
-                log.debug("[OrderExecutionService] {} matched no group — using dashboard default broker {}",
-                        symbol, configuredDefault);
-                preferredRoute = configuredDefault;
-            }
-        }
-
-        // Stickiness: check if a position already exists at any broker
-        Position existing = findExistingPositionAcrossBrokers(symbol, strategy);
-        if (existing != null) {
-            ExecutionRoute existingRoute = existing.getExecutionRoute();
-            if (existingRoute == null && existing.getBroker() != null) {
-                try {
-                    existingRoute = ExecutionRoute.valueOf(
-                            existing.getBroker().trim().toUpperCase(java.util.Locale.ROOT));
-                } catch (IllegalArgumentException ignored) {
-                    // Unknown legacy broker identity cannot be safely inferred.
-                }
-            }
-            if (existingRoute == null || !brokerRouter.isAvailable(existingRoute)) {
-                log.error("🛑 [BrokerToggle] Cannot safely route accumulation for {}: owning broker is unknown/unavailable",
-                        symbol);
-                return null;
-            }
-            if (existingRoute != preferredRoute) {
-                log.debug("[OrderExecutionService] Stickiness override: {} existing at {} → routing to {} instead of {}",
-                        symbol, existing.getBroker(), existingRoute, preferredRoute);
-            }
-            // Never move an existing position to KITE just because its owning broker
-            // is disabled. That can create a separate position and split the inventory.
-            if (!brokerToggleService.isEnabled(existingRoute)) {
-                log.info("🛑 [BrokerToggle] {} disabled — refusing to average existing position at {} for {}",
-                        existingRoute, symbol, strategy);
-                return null;
-            }
-            return existingRoute;
-        }
-
-        // New position: fall back only if KITE is both registered and enabled.
-        if (!brokerToggleService.isEnabled(preferredRoute) || !brokerRouter.isAvailable(preferredRoute)) {
-            ExecutionRoute fallback = ExecutionRoute.KITE;
-            if (brokerRouter.isAvailable(fallback) && brokerToggleService.isEnabled(fallback)) {
-                log.info("🔄 [BrokerToggle] {} unavailable/disabled — falling back to KITE for new position in {}",
-                        preferredRoute, symbol);
-                return fallback;
-            }
-            log.info("🛑 [BrokerToggle] No enabled/available broker for new position in {}", symbol);
-            return null;
-        }
-
-        return preferredRoute;
-    }
-
-    /**
-     * Find an existing open position for symbol+strategy across ALL brokers.
-     * Returns the first match (there should only be one per the stickiness rule).
-     */
-    private Position findExistingPositionAcrossBrokers(String symbol, String strategy) {
+    private Position findExistingKitePosition(String symbol, String strategy) {
         Map<String, Position> strategyPositions = positionManager.getPositionsForSymbol(symbol);
-        for (Position p : strategyPositions.values()) {
-            if (p != null && p.isOpen() && !p.isExitProcessed() && strategy.equals(p.getStrategy())) {
-                return p;
+        if (strategyPositions == null) return null;
+        for (Position position : strategyPositions.values()) {
+            if (position == null || !position.isOpen() || position.isExitProcessed()
+                    || !strategy.equals(position.getStrategy())) continue;
+            String broker = position.getBroker();
+            if (broker == null || broker.trim().isEmpty() || "KITE".equalsIgnoreCase(broker)) {
+                return position;
             }
         }
         return null;
+    }
+
+    private boolean hasExistingNonKitePosition(String symbol, String strategy) {
+        Map<String, Position> strategyPositions = positionManager.getPositionsForSymbol(symbol);
+        if (strategyPositions == null) return false;
+        return strategyPositions.values().stream().filter(java.util.Objects::nonNull)
+                .anyMatch(position -> position.isOpen() && !position.isExitProcessed()
+                        && strategy.equals(position.getStrategy())
+                        && position.getBroker() != null
+                        && !"KITE".equalsIgnoreCase(position.getBroker()));
     }
 
     // ─────────────────────────────────────────────────────────────────────
