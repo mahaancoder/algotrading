@@ -99,6 +99,12 @@ public class DailyTradeCapacityController {
         return new Reservation(true, token);
     }
 
+    public synchronized void releaseReservation(String token) {
+        if (token == null || DISABLED_RESERVATION.equals(token)) return;
+        unboundReservations.remove(token);
+        pendingOrderTokens.entrySet().removeIf(entry -> token.equals(entry.getValue()));
+    }
+
     public synchronized void bindAcceptedOrder(String token, String brokerOrderId) {
         if (token == null || DISABLED_RESERVATION.equals(token)) return;
         if (brokerOrderId == null || brokerOrderId.trim().isEmpty()) return;
