@@ -92,13 +92,11 @@ public class HoldingsTargetSetScheduler {
 
             // Place target order with specified multiplier
             placeTargetForHolding(holding, targetMultiplier);
-
         }
+    }
 
     /**
-     * Find existing holding in position manager by symbol at the given broker.
-     * The same symbol can be held at multiple brokers as independent rows, so a
-     * broker-aware lookup is required to avoid merging into another broker's holding.
+     * Find the Kite holding in PositionManager by symbol and broker identity.
      */
     private Position findExistingHolding(String symbol, String broker) {
         return positionManager.findHoldingBySymbolAndBroker(symbol, broker);
