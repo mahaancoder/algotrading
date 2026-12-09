@@ -119,7 +119,7 @@
         .broker-KITE{background:#00d4aa;color:#000}
 
         /* Broker P&L sub-cards */
-        .broker-pnl-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+        .broker-pnl-grid{display:grid;grid-template-columns:repeat(1,minmax(220px,360px));gap:8px;margin-top:10px}
     </style>
 </head>
 <body>
@@ -227,13 +227,13 @@
 <div class="card">
     <h3>Strategy P&L</h3>
     <div class="strat-grid" id="strategyCards"></div>
-    <h3 style="margin-top:16px;">Broker P&L</h3>
+    <h3 style="margin-top:16px;">Kite P&amp;L</h3>
     <div class="broker-pnl-grid" id="brokerPnlCards"></div>
 </div>
 
 <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <h3 style="margin-bottom:0;">Broker Funds &amp; Usage</h3>
+        <h3 style="margin-bottom:0;">Kite Funds &amp; Usage</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button id="refreshPositionsBtn" class="reserved-btn secondary" onclick="forceRefreshPositions()">↻ Refresh Positions</button>
             <button id="refreshMarginsBtn" class="reserved-btn secondary" onclick="forceRefreshMargins()">↻ Refresh Margins</button>
@@ -627,7 +627,7 @@
     }
 
     // ─────────────────────────────────────────────────────────────────────
-    // Render: Broker P&L cards (Kite / INDstocks / Shoonya)
+    // Render: Kite P&L card
     // ─────────────────────────────────────────────────────────────────────
     function renderBrokerPnLCards(){
         let html='';
@@ -645,7 +645,7 @@
     }
 
     // ─────────────────────────────────────────────────────────────────────
-    // Render: Broker Funds & Usage cards (available margin, holdings, intraday)
+    // Render: Kite funds and usage card
     // ─────────────────────────────────────────────────────────────────────
     let momentumTrailingRuntimeEnabled = true;
     function renderMomentumTrailingStatus(data){
