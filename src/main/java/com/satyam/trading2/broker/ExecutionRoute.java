@@ -1,14 +1,9 @@
 package com.satyam.trading2.broker;
 
 /**
- * Identifies which broker an order/position belongs to.
- *
- * Routing rules (enforced by FilterEngine + BrokerRouter):
- *   KITE      → "Neither" group — fallback execution broker (also the only market-data source)
- *   INDSTOCKS → Group 1 — execution-only broker
- *   SHOONYA   → Group 2 — execution-only broker
- *
- * Group 1 takes priority when both Group 1 and Group 2 match.
+ * Persisted broker identity. The active execution path supports KITE only.
+ * Legacy INDSTOCKS and SHOONYA values remain readable so old persisted rows
+ * can be identified and rejected safely rather than misrouted to Kite.
  */
 public enum ExecutionRoute {
     KITE,
