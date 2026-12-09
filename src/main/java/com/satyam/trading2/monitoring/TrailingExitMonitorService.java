@@ -132,6 +132,7 @@ public class TrailingExitMonitorService {
 
         String ledgerStatus = localOrder == null || localOrder.getState() == null
                 ? "NOT_FOUND_IN_LOCAL_LEDGER" : localOrder.getState().name();
+        String diagnosis = diagnose(state, exitOrderId, ledgerStatus, feedAgeMs);
         int requestedQty = localOrder == null ? 0 : localOrder.getRequestQty();
         int filledQty = localOrder == null ? 0 : localOrder.getFilledQty();
         String rejection = localOrder == null ? null : localOrder.getRejectionReason();
@@ -141,11 +142,14 @@ public class TrailingExitMonitorService {
         double desiredLimit = state == null ? 0.0 : state.getDesiredLimitPrice();
         double workingTrigger = state == null ? 0.0 : state.getWorkingTriggerPrice();
         double workingLimit = state == null ? 0.0 : state.getWorkingLimitPrice();
+        int trackedQty = state == null ? 0 : state.getTrackedQuantity();
+        int workingOrderQty = state == null ? 0 : state.getWorkingOrderQuantity();
 
         String fingerprint = phase + "|" + activated + "|" + exitTriggered + "|" + feedGap
                 + "|" + exitOrderId + "|" + ledgerStatus + "|" + filledQty + "|" + requestedQty
                 + "|" + Math.round(hwm * 100.0) + "|" + Math.round(desiredTrigger * 100.0)
-                + "|" + Math.round(workingTrigger * 100.0) + "|" + feedAgeBucket(feedAgeMs);
+                + "|" + Math.round(workingTrigger * 100.0) + "|" + feedAgeBucket(feedAgeMs)
+                + "|" + diagnosis + "|" + trackedQty + "|" + workingOrderQty;
         String key = positionKey;
         String previous = lastLoggedFingerprint.put(key, fingerprint);
         long lastHeartbeat = lastHeartbeatAt.getOrDefault(key, 0L);
@@ -157,13 +161,29 @@ public class TrailingExitMonitorService {
         log.info("[TrailingMonitor] symbol={} broker={} strategy={} phase={} activated={} "
                         + "exitTriggeredLocal={} feedGap={} qty={} avgBuy={} ltp={} feedAgeMs={} "
                         + "hwm={} desiredTrigger={} desiredLimit={} workingTrigger={} workingLimit={} "
-                        + "exitOrderId={} localOrderStatus={} localOrderFilledQty={} localOrderRequestedQty={} "
-                        + "rejectionReason={} stopLossOrderId={} observation={}",
+                        + "trackedQty={} workingOrderQty={} exitOrderId={} localOrderStatus={} "
+                        + "localOrderFilledQty={} localOrderRequestedQty={} rejectionReason={} "
+                        + "stopLossOrderId={} diagnosis={} observation={}",
                 symbol, broker, strategy, phase, activated, exitTriggered, feedGap,
                 position.getTotalQuantity(), position.getAveragePrice(), ltp, feedAgeMs,
                 hwm, desiredTrigger, desiredLimit, workingTrigger, workingLimit,
-                exitOrderId, ledgerStatus, filledQty, requestedQty, rejection,
-                position.getStopLossOrderId(), changed ? "STATE_CHANGE" : "HEARTBEAT");
+                trackedQty, workingOrderQty, exitOrderId, ledgerStatus, filledQty, requestedQty, rejection,
+                position.getStopLossOrderId(), diagnosis, changed ? "STATE_CHANGE" : "HEARTBEAT");
+    }
+
+    private String diagnose(MomentumTrailingState state, String orderId, String ledgerStatus, long feedAgeMs) {
+        if (state == null) return "TRAILING_STATE_NOT_CREATED";
+        if (feedAgeMs < 0 || feedAgeMs >= 5000L) return "MARKET_DATA_MISSING_OR_STALE";
+        if (state.isFeedGapObserved()) return "TRAILING_PAUSED_FOR_FEED_GAP";
+        if (!state.isActivated()) return "WAITING_FOR_RECOVERY_ACTIVATION";
+        if (state.isExitTriggered()) return "LOCAL_EXIT_TRIGGER_CROSSED_CHECK_BROKER_ORDER";
+        if (orderId == null || orderId.trim().isEmpty()) return "ACTIVATED_WITHOUT_EXIT_ORDER_REFERENCE";
+        if ("NOT_FOUND_IN_LOCAL_LEDGER".equals(ledgerStatus)) return "ORDER_REFERENCE_NOT_FOUND_IN_LOCAL_LEDGER";
+        if ("REJECTED".equals(ledgerStatus)) return "LOCAL_ORDER_REJECTED";
+        if ("CANCELLED".equals(ledgerStatus)) return "LOCAL_ORDER_CANCELLED";
+        if ("PARTIALLY_FILLED".equals(ledgerStatus)) return "LOCAL_ORDER_PARTIALLY_FILLED";
+        if ("COMPLETE".equals(ledgerStatus)) return "LOCAL_ORDER_COMPLETE";
+        return "LOCAL_ORDER_LIVE_OR_PENDING";
     }
 
     private long feedAgeBucket(long ageMs) {
