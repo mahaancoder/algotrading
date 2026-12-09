@@ -30,7 +30,12 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Dedicated exit manager for Dip-Accumulator-Momentum.
@@ -59,8 +64,10 @@ public class MomentumTrailingExitService {
     private final Map<String, Long> buyCancelAttemptAt = new ConcurrentHashMap<>();
     private final Map<String, Long> buyCancelAlertAt = new ConcurrentHashMap<>();
     private final Map<String, Long> alertFallbackAt = new ConcurrentHashMap<>();
-    private final java.util.Set<String> restoredBuyOrderStateKeys =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Set<String> queuedManagementKeys = ConcurrentHashMap.newKeySet();
+    private final Set<String> dirtyManagementKeys = ConcurrentHashMap.newKeySet();
+    private final AtomicLong managementTaskSequence = new AtomicLong();
+    private volatile ThreadPoolExecutor trailingManagementExecutor;
     private volatile boolean stateStoreUnavailableLogged;
     private volatile boolean featureDisabledLogged;
 
@@ -153,39 +160,37 @@ public class MomentumTrailingExitService {
     public void onPriceTick(String symbol, double ltp) {
         // This trailing SL-LIMIT implementation is intentionally Kite-only.
         if (!enabled || symbol == null || !Double.isFinite(ltp) || ltp <= 0) return;
-        if (!MomentumTrailingPolicy.isStateStoreWritable(environment)) return;
+        // The WebSocket callback is a price/state fast path only. Broker-order
+        // reconciliation and file-system readiness checks belong to worker threads.
         for (Position position : positionManager.getPositionsForSymbol(symbol).values()) {
             try {
                 if (position == null || !position.isOpen()
                         || position.getPositionType() != Position.PositionType.INTRADAY
-                        || !brokerOrderRouter.isKite(position)) continue;
-                String tradingDate = LocalDate.now(ZONE).toString();
-                String restoreKey = brokerOf(position) + "::" + position.getSymbol() + "::"
-                        + position.getStrategy() + "::" + tradingDate;
-                if (restoredBuyOrderStateKeys.add(restoreKey)) {
-                    synchronized (SellLifecycleLockRegistry.lockFor(position)) {
-                        stateRepository.restoreBuyOrderIds(position, tradingDate);
-                    }
-                }
-                if (!MomentumTrailingPolicy.isManagedPosition(position, pendingOrderRepository)) continue;
+                        || !brokerOrderRouter.isKite(position)
+                        || !MomentumTrailingPolicy.isManagedPosition(position, pendingOrderRepository)) continue;
                 MomentumTrailingState state = getOrCreateState(position, LocalDate.now(ZONE).toString());
+                boolean managementRequired = false;
                 synchronized (state) {
                     if (!LocalDate.now(ZONE).toString().equals(state.getTradingDate()) || state.isFeedGapObserved()) continue;
-                    // The desired trigger may be ahead of the broker order while a
-                    // cancel/replace is in flight. Protect against that logical stop too.
                     double triggerToWatch = Math.max(state.getWorkingTriggerPrice(), state.getDesiredTriggerPrice());
                     if (state.isActivated() && !state.isExitTriggered() && !state.isEodExitRequested()
                             && triggerToWatch > 0 && ltp <= triggerToWatch) {
-                        // Detect trigger crossings on the tick callback itself; the one-second
-                        // broker worker must not miss a brief dip and subsequent rebound.
+                        // Latch the crossing durably before waking the independent
+                        // broker worker. The scheduler remains a recovery fallback.
                         state.setExitTriggered(true);
                         state.setPhase("EXIT_TRIGGERED");
                         state.setLastOrderActionAt(System.currentTimeMillis());
                         stateRepository.save(state);
+                        managementRequired = true;
                     } else {
+                        boolean wasActivated = state.isActivated();
+                        double previousDesiredTrigger = state.getDesiredTriggerPrice();
                         updateTrailingLevels(state, position, ltp);
+                        managementRequired = (!wasActivated && state.isActivated())
+                                || state.getDesiredTriggerPrice() > previousDesiredTrigger + 1.0e-9;
                     }
                 }
+                if (managementRequired) enqueuePositionManagement(position, true);
             } catch (Exception e) {
                 // Never let a trailing-state persistence/metadata error break market-data processing.
                 log.error("[MomentumTrailing] Tick-state update failed for {}: {}", symbol, e.getMessage(), e);
@@ -231,11 +236,108 @@ public class MomentumTrailingExitService {
             if (position == null || !position.isOpen()
                     || position.getPositionType() != Position.PositionType.INTRADAY
                     || !brokerOrderRouter.isKite(position)) continue;
-            synchronized (SellLifecycleLockRegistry.lockFor(position)) {
-                stateRepository.restoreBuyOrderIds(position, LocalDate.now(ZONE).toString());
+            // Periodic full-position reconciliation is now a fallback dispatch.
+            // Broker calls for one symbol no longer block scanning/dispatching others.
+            enqueuePositionManagement(position, false);
+        }
+    }
+
+    @Value("${momentum.trailing.worker-threads:4}")
+    private int trailingWorkerThreads;
+
+    @javax.annotation.PostConstruct
+    public void startTrailingManagementWorkers() {
+        int workers = Math.max(1, Math.min(8, trailingWorkerThreads));
+        java.util.concurrent.ThreadFactory factory = new java.util.concurrent.ThreadFactory() {
+            private final AtomicLong threadNumber = new AtomicLong();
+            @Override public Thread newThread(Runnable task) {
+                Thread thread = new Thread(task, "momentum-trailing-manager-" + threadNumber.incrementAndGet());
+                thread.setDaemon(true);
+                return thread;
             }
-            if (!MomentumTrailingPolicy.isManagedPosition(position, pendingOrderRepository)) continue;
+        };
+        trailingManagementExecutor = new ThreadPoolExecutor(
+                workers, workers, 0L, TimeUnit.MILLISECONDS,
+                new PriorityBlockingQueue<>(), factory, new ThreadPoolExecutor.AbortPolicy());
+        log.info("[MomentumTrailing] Event-driven management workers started count={}", workers);
+    }
+
+    @javax.annotation.PreDestroy
+    public void stopTrailingManagementWorkers() {
+        ThreadPoolExecutor executor = trailingManagementExecutor;
+        if (executor != null) executor.shutdownNow();
+    }
+
+    /**
+     * Coalesced per-position dispatch. Urgent trigger/activation work is ordered
+     * ahead of periodic reconciliation. A dirty bit ensures a trigger arriving
+     * while that position is already being managed gets another pass immediately.
+     */
+    private void enqueuePositionManagement(Position position, boolean urgent) {
+        if (position == null || position.compositeKey() == null) return;
+        ThreadPoolExecutor executor = trailingManagementExecutor;
+        if (executor == null || executor.isShutdown()) return;
+        String key = position.compositeKey();
+        if (!queuedManagementKeys.add(key)) {
+            if (urgent) dirtyManagementKeys.add(key);
+            return;
+        }
+        try {
+            executor.execute(new TrailingManagementTask(position, urgent,
+                    managementTaskSequence.incrementAndGet()));
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            queuedManagementKeys.remove(key);
+            // The durable trigger remains latched; the periodic reconciliation
+            // scan will retry. Never run broker work on the WebSocket thread.
+            log.error("[MomentumTrailing] Management queue rejected symbol={} urgent={}; periodic recovery remains enabled",
+                    position.getSymbol(), urgent);
+        }
+    }
+
+    private final class TrailingManagementTask implements Runnable, Comparable<TrailingManagementTask> {
+        private final Position position;
+        private final boolean urgent;
+        private final long sequence;
+
+        private TrailingManagementTask(Position position, boolean urgent, long sequence) {
+            this.position = position;
+            this.urgent = urgent;
+            this.sequence = sequence;
+        }
+
+        @Override public int compareTo(TrailingManagementTask other) {
+            int priority = Boolean.compare(other.urgent, urgent);
+            return priority != 0 ? priority : Long.compare(sequence, other.sequence);
+        }
+
+        @Override public void run() {
+            String key = position.compositeKey();
             try {
+                processPositionManagement(position);
+            } finally {
+                queuedManagementKeys.remove(key);
+                if (dirtyManagementKeys.remove(key) && position.isOpen()) {
+                    enqueuePositionManagement(position, true);
+                }
+            }
+        }
+    }
+
+    private void processPositionManagement(Position position) {
+        if (!enabled || position == null || !position.isOpen()
+                || position.getPositionType() != Position.PositionType.INTRADAY
+                || !brokerOrderRouter.isKite(position)
+                || !MomentumTrailingPolicy.isStateStoreWritable(environment)) return;
+        String today = LocalDate.now(ZONE).toString();
+        Object lifecycleLock = SellLifecycleLockRegistry.lockFor(position);
+        synchronized (lifecycleLock) {
+            stateRepository.restoreBuyOrderIds(position, today);
+            if (!MomentumTrailingPolicy.isManagedPosition(position, pendingOrderRepository)) return;
+            LocalTime now = LocalTime.now(ZONE);
+            LocalTime eodCutoff = parseTime(eodCutoffText, LocalTime.of(15, 0));
+            try {
+                // Serialize all paths for this position, while allowing independent
+                // symbols to progress on separate worker threads.
                 manageOne(position, now, eodCutoff);
             } catch (Exception e) {
                 log.error("[MomentumTrailing] {} failed closed: {}", position.getSymbol(), e.getMessage(), e);
