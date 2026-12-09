@@ -1,7 +1,6 @@
 package com.satyam.trading2.service;
 
 import com.satyam.trading2.datamodel.EntryType;
-import com.satyam.trading2.datamodel.MarketContext;
 import com.satyam.trading2.datamodel.Position;
 import com.satyam.trading2.datamodel.StockChange;
 import com.satyam.trading2.datamodel.TradeSide;
@@ -45,7 +44,6 @@ public class MomentumTradingCoordinator {
     private final StockSelectionService selection;
     private final MomentumTradingStateService state;
     private final OrderExecutionService execution;
-    private final MarketContextBuilder contexts;
     private final PendingOrderRepository orders;
     private final PositionManager positions;
     private final BroadcastService broadcasts;
@@ -60,7 +58,6 @@ public class MomentumTradingCoordinator {
     public MomentumTradingCoordinator(StockSelectionService selection,
             MomentumTradingStateService state,
             OrderExecutionService execution,
-            MarketContextBuilder contexts,
             PendingOrderRepository orders,
             PositionManager positions,
             BroadcastService broadcasts,
@@ -68,7 +65,6 @@ public class MomentumTradingCoordinator {
         this.selection = selection;
         this.state = state;
         this.execution = execution;
-        this.contexts = contexts;
         this.orders = orders;
         this.positions = positions;
         this.broadcasts = broadcasts;
@@ -237,28 +233,12 @@ public class MomentumTradingCoordinator {
     }
 
     private ExecutionResult executeCandidate(ExecutionTask task) {
-        MarketContext context;
-        try {
-            context = contexts.build(task.symbol, null);
-        } catch (Exception contextFailure) {
-            // Context construction is local work and happens before broker access.
-            state.releaseReservationAfterNoOrder(task.symbol);
-            log.warn("[Momentum] Market context build failed for {}; reservation released",
-                    task.symbol, contextFailure);
-            return ExecutionResult.SKIPPED;
-        }
-
-        if (context == null) {
-            state.releaseReservationAfterNoOrder(task.symbol);
-            return ExecutionResult.SKIPPED;
-        }
-
         TradeSignal signal = new TradeSignal(BUY, task.symbol, task.ltp, 0.0,
                 task.ltp * 1.01, task.quantity, task.candidate.reason, STRATEGY);
         signal.setEntryType(task.candidate.entryType);
 
         try {
-            String orderId = execution.execute(signal, context);
+            String orderId = execution.execute(signal);
             if (orderId == null) {
                 state.releaseReservationAfterNoOrder(task.symbol);
                 return ExecutionResult.SKIPPED;
