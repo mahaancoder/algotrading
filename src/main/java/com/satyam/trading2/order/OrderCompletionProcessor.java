@@ -10,7 +10,6 @@ import com.satyam.trading2.risk.Exits;
 import com.satyam.trading2.risk.RiskManager;
 import com.satyam.trading2.infrastructure.messaging.BroadcastService;
 import com.satyam.trading2.service.DipAccumulatorService;
-import com.satyam.trading2.service.ExecutionEngine;
 import com.satyam.trading2.service.OrderServiceV2;
 import com.satyam.trading2.service.TradeJournalService;
 import lombok.RequiredArgsConstructor;
@@ -37,7 +36,6 @@ public class OrderCompletionProcessor {
     private final com.satyam.trading2.service.MomentumTradingStateService momentumTradingStateService;
     private final OrderServiceV2 orderServiceV2;
     private final DipAccumulatorService dipAccumulatorService;
-    private final ExecutionEngine executionEngine;
     private final BroadcastService broadcastService;
     private final TradeJournalService tradeJournalService;
     private final PnLCalculator pnlCalculator;
@@ -45,8 +43,6 @@ public class OrderCompletionProcessor {
     private final LatestPriceHelper latestPriceHelper;
     private final com.satyam.trading2.service.EntryTypeAnalyticsService entryTypeAnalytics;
     private final HoldingMetadataRepository holdingMetadataRepository;
-    private final com.satyam.trading2.service.MarketContextBuilder marketContextBuilder;
-    private final com.satyam.trading2.service.TradeMetricsCollector tradeMetricsCollector;
     private final com.satyam.trading2.broker.BrokerRouter brokerRouter;
     private final BrokerOrderRouter brokerOrderRouter;
     private final com.satyam.trading2.service.MomentumTrailingStateRepository momentumTrailingStateRepository;
@@ -438,21 +434,6 @@ public class OrderCompletionProcessor {
             buyEvent.setBroker(position.getBroker() != null ? position.getBroker() : "KITE");
             tradeJournalService.saveEvent(buyEvent);
 
-            // ===== COLLECT TRADE METRICS =====
-            String metricsBroker = pendingOrder.getBroker() != null ? pendingOrder.getBroker() :
-                    (position.getBroker() != null ? position.getBroker() : "KITE");
-            tradeMetricsCollector.collectMetrics(
-                symbol,
-                pendingOrder.getStrategy(),
-                pendingOrder.getAvgPrice(),
-                pendingOrder.getFilledQty(),
-                pendingOrder.getOrderId(),
-                position.getEntryType(),
-                isHolding,
-                executionEngine.symbolMarketContext.get(symbol),
-                metricsBroker
-            );
-
             // Broadcast using type-safe DTO
             String entryType = position.getEntryType() != null ? position.getEntryType().name() : null;
             broadcastService.broadcastBuy(symbol, pendingOrder.getStrategy(), pendingOrder.getAvgPrice(), pendingOrder.getFilledQty(), entryType);
@@ -656,16 +637,6 @@ public class OrderCompletionProcessor {
 
             // ===== ANALYTICS: Record closed trade =====
             entryTypeAnalytics.recordClosedTrade(record);
-
-            // ===== UPDATE TRADE METRICS WITH EXIT INFO =====
-            tradeMetricsCollector.updateExitMetrics(
-                symbol,
-                strategy,
-                sellPrice,
-                pnl,
-                    pendingOrder.getPositionType() == HOLDING,
-                holdingDuration != null ? holdingDuration.intValue() : null
-            );
 
             String entryType = position.getEntryType() != null ? position.getEntryType().name() : null;
             broadcastService.broadcastSell(symbol, strategy, buyPrice, sellPrice, soldQty, pnl, "morning/evening checks", entryType);
