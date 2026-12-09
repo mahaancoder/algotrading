@@ -5,15 +5,10 @@ import com.satyam.trading2.infrastructure.ratelimit.RateLimiter;
 import com.satyam.trading2.datamodel.Instrument;
 import com.satyam.trading2.datamodel.Nifty500Stocks;
 import com.satyam.trading2.service.*;
-import com.zerodhatech.kiteconnect.KiteConnect;
-import com.zerodhatech.kiteconnect.kitehttp.exceptions.KiteException;
-import com.zerodhatech.models.HistoricalData;
 import lombok.RequiredArgsConstructor;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
-import java.io.IOException;
-import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
