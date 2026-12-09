@@ -1,6 +1,5 @@
 package com.satyam.trading2.broker;
 
-import com.satyam.trading2.strategy.FilterResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -12,15 +11,9 @@ import java.util.Map;
  * BrokerRouter — maps an ExecutionRoute to the concrete Broker instance.
  *
  * This is a thin registry: it holds references to all Broker beans and
- * provides getBroker(route). The routing DECISION (which route to use)
- * comes from FilterEngine via FilterResult; BrokerRouter just resolves
- * the route to the broker.
- *
- * Keeping routing logic (FilterEngine) and broker registry (BrokerRouter)
- * separate means:
- *  - FilterEngine can be tested without any broker dependencies
- *  - BrokerRouter can be tested with mock brokers
- *  - Adding a new broker only touches BrokerRouter, not FilterEngine
+ * provides the KITE execution adapter used by order placement, SELL
+ * authorization and reconciliation. BUY route selection is intentionally
+ * fixed to KITE; this registry remains as a single broker-adapter boundary.
  */
 @Slf4j
 @Service
@@ -47,16 +40,6 @@ public class BrokerRouter {
     }
 
     /**
-     * Resolve the ExecutionRoute from a FilterResult.
-     * This is a passthrough — the route is already decided by FilterEngine.
-     * Kept as a separate method so OrderExecutionService can call
-     * determineRoute(result) + getBroker(route) in two clear steps.
-     */
-    public ExecutionRoute determineRoute(FilterResult result) {
-        return result.getExecutionRoute();
-    }
-
-    /**
      * Get the Broker instance for a given route.
      * Returns null if no broker is registered for that route (e.g. INDstocks
      * or Shoonya not yet activated). Callers should handle null gracefully —
@@ -80,7 +63,7 @@ public class BrokerRouter {
         return brokersByRoute.get(ExecutionRoute.KITE);
     }
 
-    /** All registered brokers (for reconciliation, dashboard, etc). */
+    /** Registered adapters; operational execution is Kite-only. */
     public List<Broker> getAllBrokers() {
         return allBrokers;
     }
