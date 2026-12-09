@@ -1,7 +1,7 @@
 package com.satyam.trading2.order;
 
 import com.satyam.trading2.broker.Broker;
-import com.satyam.trading2.broker.BrokerRouter;
+import com.satyam.trading2.broker.KiteBrokerProvider;
 import com.satyam.trading2.broker.ExecutionRoute;
 import com.satyam.trading2.broker.model.BrokerOrderResponse;
 import com.satyam.trading2.broker.model.BrokerOrderStatus;
@@ -32,7 +32,7 @@ import java.util.List;
 public class BrokerOrderRouter {
 
     private final OrderServiceV2 orderServiceV2;
-    private final BrokerRouter brokerRouter;
+    private final KiteBrokerProvider kiteBrokerProvider;
     private final PendingOrderRepository pendingOrderRepository;
     private final PositionManager positionManager;
 
@@ -68,7 +68,7 @@ public class BrokerOrderRouter {
         if (isKite(position)) {
             orderServiceV2.cancelOrder(orderId);
         } else {
-            Broker broker = brokerRouter.getBroker(routeOf(position));
+            Broker broker = kiteBrokerProvider.getBroker(routeOf(position));
             if (broker == null) {
                 System.err.println("🛑 [BrokerOrderRouter] Cannot cancel " + orderId + ": owning broker "
                         + routeOf(position) + " is unavailable; refusing fallback to another broker.");
