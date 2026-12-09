@@ -59,6 +59,9 @@ public class DashboardController {
     @Autowired
     private ReconciliationService reconciliationService;
 
+    @Autowired
+    private DailyTradeCapacityController dailyTradeCapacityController;
+
     @Value("${trading.paper.mode:false}")
     private boolean paperMode;
 
@@ -353,6 +356,40 @@ public class DashboardController {
     @ResponseBody
     public ResponseEntity<Map<String, Object>> historicalDataDownloadStatus() {
         return ResponseEntity.ok(historicalDataDownloadRunner.getDownloadStatus());
+    }
+
+    @GetMapping("/api/trade-capacity/status")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getDailyTradeCapacityStatus() {
+        return ResponseEntity.ok(dailyTradeCapacityController.getStatus());
+    }
+
+    @PostMapping("/api/trade-capacity/settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> updateDailyTradeCapacitySettings(
+            @RequestParam double dailyFunds, @RequestParam double carryoverPercentage) {
+        try {
+            return ResponseEntity.ok(dailyTradeCapacityController.updateSettings(dailyFunds, carryoverPercentage));
+        } catch (IllegalArgumentException e) {
+            Map<String, Object> error = new HashMap<>();
+            error.put("success", false);
+            error.put("message", e.getMessage());
+            return ResponseEntity.badRequest().body(error);
+        }
+    }
+
+    @PostMapping("/api/trade-capacity/enabled")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> setDailyTradeCapacityEnabled(@RequestParam boolean enabled) {
+        try {
+            return ResponseEntity.ok(dailyTradeCapacityController.setEnabled(enabled));
+        } catch (IllegalStateException e) {
+            Map<String, Object> error = new HashMap<>();
+            error.put("success", false);
+            error.put("enabled", dailyTradeCapacityController.getStatus().get("enabled"));
+            error.put("message", e.getMessage());
+            return ResponseEntity.status(503).body(error);
+        }
     }
 
     @GetMapping("/api/momentum/state")
