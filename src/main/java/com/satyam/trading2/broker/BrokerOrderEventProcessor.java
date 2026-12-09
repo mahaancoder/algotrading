@@ -41,7 +41,7 @@ public class BrokerOrderEventProcessor {
 
     // Lazy injections break the bean-creation cycle that runs through the
     // broker registry:
-    //   riskManager → marginFetchScheduler → brokerRouter → (broker) →
+    //   riskManager → Kite margin scheduler → Kite broker adapter →
     //   brokerOrderEventProcessor → {orderCompletionProcessor, riskManager}.
     // Both collaborators are only used at runtime (order-status handling),
     // never during construction, so lazy proxies are safe.
