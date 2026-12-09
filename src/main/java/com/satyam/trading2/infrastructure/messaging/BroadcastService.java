@@ -81,7 +81,7 @@ public class BroadcastService {
     }
 
     /**
-     * Broadcast per-broker P&L (KITE / INDSTOCKS / SHOONYA)
+     * Broadcast Kite P&L
      */
     public void broadcastBrokerPnL(String broker, double pnl) {
         try {
@@ -90,31 +90,6 @@ public class BroadcastService {
             broadcaster.broadcast(json);
         } catch (Exception e) {
             log.error("Failed to broadcast broker P&L", e);
-        }
-    }
-
-    /**
-     * Broadcast broker enable/disable toggle state change
-     */
-    public void broadcastBrokerToggle(String broker, boolean enabled) {
-        try {
-            String json = "{\"type\":\"BROKER_TOGGLE\",\"broker\":\"" + broker
-                    + "\",\"enabled\":" + enabled + "}";
-            broadcaster.broadcast(json);
-        } catch (Exception e) {
-            log.error("Failed to broadcast broker toggle", e);
-        }
-    }
-
-    /**
-     * Broadcast a change to the dashboard-selected default broker.
-     */
-    public void broadcastDefaultBroker(String broker) {
-        try {
-            String json = "{\"type\":\"DEFAULT_BROKER\",\"broker\":\"" + broker + "\"}";
-            broadcaster.broadcast(json);
-        } catch (Exception e) {
-            log.error("Failed to broadcast default broker", e);
         }
     }
 
