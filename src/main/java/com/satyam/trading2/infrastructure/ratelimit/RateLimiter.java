@@ -13,7 +13,7 @@ import java.util.Map;
  * all application threads and both REST/SDK callers:
  * quote 1/s, historical candles 3/s, other endpoints 10/s, order placement
  * 10/s and 400/min. Application order writes are capped at 9/s and 350/min;
- * BUY writes are additionally capped at 7/s to reserve capacity for SELLs.
+ * BUY writes are additionally capped at 7/s and 300/min to reserve capacity for SELLs.
  * A 429 applies a bounded account-wide cooldown. No order is retried here.
  */
 @Slf4j
@@ -42,6 +42,7 @@ public class RateLimiter {
     // Subset of ORDER_PLACE timestamps used to reserve two writes/second for SELLs.
     private final Deque<Long> buyOrderRequests = new ArrayDeque<>();
     private static final int MAX_BUY_ORDER_WRITES_PER_SECOND = 7;
+    private static final int MAX_BUY_ORDER_WRITES_PER_MINUTE = 300;
     private long circuitBreakerUntil;
     private int consecutive429;
     private long totalRequests, throttledRequests, circuitBreakerTrips;
@@ -67,23 +68,27 @@ public class RateLimiter {
             boolean buyOrderWrite = bucket == Bucket.ORDER_PLACE
                     && apiName != null && apiName.toLowerCase(java.util.Locale.ROOT).contains("buy");
             long buySec = buyOrderWrite ? count(buyOrderRequests, now, SECOND_WINDOW_MS) : 0;
+            long buyMin = buyOrderWrite ? count(buyOrderRequests, now, MINUTE_WINDOW_MS) : 0;
             boolean secondLimited = sec >= bucket.perSecond;
             boolean minuteLimited = bucket.perMinute > 0 && min >= bucket.perMinute;
-            boolean buyReservedCapacityLimited = buyOrderWrite
-                    && buySec >= MAX_BUY_ORDER_WRITES_PER_SECOND;
-            if (!secondLimited && !minuteLimited && !buyReservedCapacityLimited) {
+            boolean buySecondLimited = buyOrderWrite && buySec >= MAX_BUY_ORDER_WRITES_PER_SECOND;
+            boolean buyMinuteLimited = buyOrderWrite && buyMin >= MAX_BUY_ORDER_WRITES_PER_MINUTE;
+            if (!secondLimited && !minuteLimited && !buySecondLimited && !buyMinuteLimited) {
                 timestamps.addLast(now);
                 if (buyOrderWrite) buyOrderRequests.addLast(now);
                 totalRequests++;
                 return;
             }
             long waitSec = secondLimited ? untilOldestExpires(timestamps, now, SECOND_WINDOW_MS) : 0L;
-            long waitBuy = buyReservedCapacityLimited
+            long waitBuySecond = buySecondLimited
                     ? untilOldestExpires(buyOrderRequests, now, SECOND_WINDOW_MS) : 0L;
+            long waitBuyMinute = buyMinuteLimited
+                    ? untilOldestExpires(buyOrderRequests, now, MINUTE_WINDOW_MS) : 0L;
             long waitMin = minuteLimited ? untilOldestExpires(timestamps, now, MINUTE_WINDOW_MS) : 0L;
             throttledRequests++;
-            waitFor(Math.max(1L, Math.max(Math.max(waitSec, waitBuy), waitMin) + 10L), apiName,
-                    buyReservedCapacityLimited ? "BUY reserved order-write quota"
+            waitFor(Math.max(1L, Math.max(Math.max(waitSec, waitMin),
+                            Math.max(waitBuySecond, waitBuyMinute)) + 10L), apiName,
+                    (buySecondLimited || buyMinuteLimited) ? "BUY reserved order-write quota"
                             : bucket.name() + " endpoint quota");
         }
     }
