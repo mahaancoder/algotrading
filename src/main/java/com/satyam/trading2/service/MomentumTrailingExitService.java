@@ -154,8 +154,10 @@ public class MomentumTrailingExitService {
     private String defaultMisSquareoffDeadline;
 
     /**
-     * Called from the market-data tick path. This method only updates durable
-     * strategy state; broker REST operations are performed by the scheduled worker.
+     * Called from the market-data tick path. This method only updates the
+     * in-memory/durable trailing decision state and dispatches meaningful changes.
+     * Broker REST operations run on independent, priority-aware management workers;
+     * the scheduled scan is retained as a reconciliation fallback.
      */
     public void onPriceTick(String symbol, double ltp) {
         // This trailing SL-LIMIT implementation is intentionally Kite-only.
@@ -214,7 +216,6 @@ public class MomentumTrailingExitService {
         featureDisabledLogged = false;
         LocalTime now = LocalTime.now(ZONE);
         LocalTime entryCutoff = parseTime(entryCutoffText, LocalTime.of(14, 55));
-        LocalTime eodCutoff = parseTime(eodCutoffText, LocalTime.of(15, 0));
         if (liveEnabled && !now.isBefore(entryCutoff)) {
             // Start draining pending BUYs at the entry cutoff, leaving time for
             // terminal events and partial-fill reconciliation before EOD liquidation.
