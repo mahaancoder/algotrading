@@ -378,8 +378,9 @@ public class MomentumTrailingExitService {
                             : "Shadow tracking reached EOD. No trailing order was sent; momentum positions remain open under momentum exit ownership.");
         }
 
-        double ltp = LatestPriceHelper.getLatestPrice(position.getSymbol());
-        long tickAt = LatestPriceHelper.getLastPriceUpdateTime(position.getSymbol());
+        LatestPriceHelper.PriceSnapshot priceSnapshot = LatestPriceHelper.getSnapshot(position.getSymbol());
+        double ltp = priceSnapshot != null ? priceSnapshot.getPrice() : 0.0;
+        long tickAt = priceSnapshot != null ? priceSnapshot.getSourceTimestampMillis() : 0L;
         if (ltp <= 0 || tickAt <= 0 || System.currentTimeMillis() - tickAt > ltpStaleMillis) {
             boolean activeExit;
             synchronized (state) {
