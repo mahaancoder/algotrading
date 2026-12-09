@@ -197,11 +197,7 @@ public class OrderExecutionService {
             return null;
         }
 
-        // Visibility into every routing decision: which broker a BUY was sent to
-        // and why (entryType drives the Group1/Group2 filter). Helps diagnose
-        // why orders do/don't reach INDSTOCKS/SHOONYA vs the KITE fallback.
-//        System.out.println("🧭 [Routing]  " + symbol + " entryType=" + signal.getEntryType()
-//                + " → route=" + route);
+        // BUY execution is fixed to Kite; no group or fallback route selection remains.
 
         // ===== STEP 2.5: RISK CHECK (broker-aware — checks per-broker + global capital) =====
         RiskManager.RiskCheckResult riskCheck = riskManager.checkSignalSafety(symbol, strategy, actualCapital, entry, state, isHolding, brokerName);
@@ -255,9 +251,7 @@ public class OrderExecutionService {
                 riskManager.releaseCapitalForSymbol(symbol, actualCapital);
                 String reason = response != null ? response.getRejectionReason() : "Broker returned null response";
                 // Surface EVERY broker rejection in the log. Previously this only
-                // recorded an analytics signal, so a rejected INDSTOCKS/SHOONYA order
-                // (e.g. "No security_id mapped") produced no log line at all — the
-                // "orders silently not reaching the broker" symptom.
+                // Record every Kite broker rejection so failed submissions remain visible.
                 log.warn("❌ [OrderExecution] {} {} order REJECTED by {} → {}",
                         strategy, symbol, brokerName, reason);
                 signalAnalyticsService.recordSignal(signal, false, "Order placement failed - " + reason, actualCapital);
