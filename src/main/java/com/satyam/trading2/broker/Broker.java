@@ -6,7 +6,7 @@ import com.satyam.trading2.broker.model.BrokerOrderStatus;
 import com.satyam.trading2.broker.model.OrderRequest;
 
 /**
- * Common abstraction for all execution brokers (Kite, INDstocks, Shoonya).
+ * Kite execution contract used by BUY placement, broker-confirmed inventory checks, and SELL authorization.
  *
  * A null inventory result means the broker could not authoritatively confirm
  * the quantity. Callers must fail closed instead of interpreting it as zero
