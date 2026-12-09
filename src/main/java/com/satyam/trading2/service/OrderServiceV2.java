@@ -147,8 +147,15 @@ public class OrderServiceV2 {
             trigger = orderRequest.getTriggerPrice() != null ? orderRequest.getTriggerPrice() : 0;
             product = orderRequest.getProduct();
 
-            // 🚦 Rate limiting - wait if necessary to respect 10 req/sec limit
-            rateLimiter.acquire("placeOrder");
+            // Reserve part of the shared order-write budget for broker-authorized
+            // SELLs. BUY bursts may use at most seven of the application's nine
+            // conservative writes/second; protective SELLs can use the remaining
+            // capacity without bypassing the global broker limit.
+            String orderWriteClass = "BUY".equalsIgnoreCase(side)
+                    ? "placeOrderBuy"
+                    : com.satyam.trading2.order.SellOrderAuthorizationContext.isAuthorized()
+                        ? "placeOrderSell" : "placeOrder";
+            rateLimiter.acquire(orderWriteClass);
 
             // ===== OPTIMIZATION: Pre-build orderRequest body and URI to reduce processing time =====
             String body = "tradingsymbol=" + encodeKiteFormValue(symbol) + "&exchange=NSE" + "&transaction_type=" + side + "&order_type=" + type + "&quantity=" + qty + "&product=" + product + "&validity=DAY" + (price > 0 ? "&price=" + price : "") + (trigger > 0 ? "&trigger_price=" + trigger : "");
