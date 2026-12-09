@@ -108,6 +108,8 @@ public class TrailingExitMonitorService {
     }
 
     private void observe(Position position, MomentumTrailingState state) {
+        String strategy = position.getStrategy() == null ? "" : position.getStrategy();
+        String positionKey = position.compositeKey();
         String symbol = position.getSymbol();
         String broker = position.getBroker() == null ? "KITE" : position.getBroker();
         long now = System.currentTimeMillis();
