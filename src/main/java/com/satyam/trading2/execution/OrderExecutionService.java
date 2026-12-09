@@ -66,6 +66,7 @@ public class OrderExecutionService {
     private final KillSwitchService killSwitchService;
     private final ProductToggleService productToggleService;
     private final com.satyam.trading2.order.BrokerOrderRouter brokerOrderRouter;
+    private final com.satyam.trading2.service.DailyTradeCapacityController dailyTradeCapacityController;
 
 
     public Map<String, Object> getSymbolStrategyLocks() {
@@ -196,6 +197,18 @@ public class OrderExecutionService {
 
         // BUY execution is fixed to Kite; no group or fallback route selection remains.
 
+        // ===== DAILY MIS BUY CAPACITY =====
+        // CNC/holding accumulation is outside the daily MIS entry budget.
+        com.satyam.trading2.service.DailyTradeCapacityController.Reservation capacityReservation = null;
+        if (!isHolding) {
+            capacityReservation = dailyTradeCapacityController.reserveMisBuyEntry();
+            if (!capacityReservation.isAllowed()) {
+                signalAnalyticsService.recordSignal(signal, false,
+                        "Daily MIS BUY capacity exhausted or Kite order-book reconciliation unavailable", actualCapital);
+                return null;
+            }
+        }
+
         // ===== STEP 2.5: RISK CHECK (broker-aware — checks per-broker + global capital) =====
         RiskManager.RiskCheckResult riskCheck = riskManager.checkSignalSafety(symbol, strategy, actualCapital, entry, state, isHolding, brokerName);
         if (!riskCheck.isSafe()) {
@@ -225,6 +238,8 @@ public class OrderExecutionService {
             return null;
         }
 
+        com.satyam.trading2.service.DailyTradeCapacityController.Reservation finalCapacityReservation = capacityReservation;
+        boolean brokerSubmissionAttempted = false;
         try {
             // ===== STEP 4: BUILD ORDER REQUEST =====
             EntryType entryType = signal.getEntryType() != null ? signal.getEntryType() : EntryType.UNKNOWN;
@@ -241,11 +256,13 @@ public class OrderExecutionService {
                     .build();
 
             // ===== STEP 5: PLACE ORDER VIA BROKER =====
+            brokerSubmissionAttempted = true;
             BrokerOrderResponse response = broker.placeOrder(orderRequest);
 
             if (response == null || !response.isAccepted() || response.getBrokerOrderId() == null) {
                 riskManager.releaseCapital(strategy, actualCapital, brokerName);
                 riskManager.releaseCapitalForSymbol(symbol, actualCapital);
+                if (finalCapacityReservation != null) dailyTradeCapacityController.releaseReservation(finalCapacityReservation.getToken());
                 String reason = response != null ? response.getRejectionReason() : "Broker returned null response";
                 // Record every Kite broker rejection so failed submissions remain visible.
                 log.warn("❌ [OrderExecution] {} {} order REJECTED by {} → {}",
@@ -255,6 +272,7 @@ public class OrderExecutionService {
             }
 
             String brokerOrderId = response.getBrokerOrderId();
+            if (finalCapacityReservation != null) dailyTradeCapacityController.bindAcceptedOrder(finalCapacityReservation.getToken(), brokerOrderId);
 
             // ===== STEP 6: CREATE PENDING ORDER (broker-aware) =====
             // positionStrategy carries the #MIS suffix in MIS-only mode so the fill
@@ -291,6 +309,9 @@ public class OrderExecutionService {
             return brokerOrderId;
 
         } catch (Exception e) {
+            if (!brokerSubmissionAttempted && finalCapacityReservation != null) {
+                dailyTradeCapacityController.releaseReservation(finalCapacityReservation.getToken());
+            }
             riskManager.releaseCapital(strategy, actualCapital, brokerName);
             riskManager.releaseCapitalForSymbol(symbol, actualCapital);
             signalAnalyticsService.recordSignal(signal, false, "Exception during order placement: " + e.getMessage(), actualCapital);
