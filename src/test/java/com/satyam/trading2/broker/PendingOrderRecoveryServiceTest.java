@@ -82,7 +82,7 @@ class PendingOrderRecoveryServiceTest {
         // pending.setCreatedTime(System.currentTimeMillis() - 60_000L);
 
         // when(pendingOrderRepository.findOrdersRequiringReconciliation()).thenReturn(Collections.singletonList(pending));
-        // when(brokerRouter.getBroker(ExecutionRoute.KITE)).thenReturn(broker);
+        // when(kiteBrokerProvider.getBroker(ExecutionRoute.KITE)).thenReturn(broker);
         // when(broker.getBrokerName()).thenReturn("KITE");
         // when(broker.getOrderStatus("sell-456")).thenReturn(BrokerOrderStatus.CANCELLED);
         // when(broker.getOrderFilledQuantity("sell-456")).thenReturn(null);
@@ -109,7 +109,7 @@ class PendingOrderRecoveryServiceTest {
         // pending.setCreatedTime(System.currentTimeMillis() - 60_000L);
 
         // when(pendingOrderRepository.findOrdersRequiringReconciliation()).thenReturn(List.of(pending));
-        // when(brokerRouter.getBroker(ExecutionRoute.KITE)).thenReturn(broker);
+        // when(kiteBrokerProvider.getBroker(ExecutionRoute.KITE)).thenReturn(broker);
         // when(broker.getBrokerName()).thenReturn("KITE");
         // when(broker.getOrderStatus("sell-789")).thenReturn(BrokerOrderStatus.COMPLETE);
         // when(broker.getOrderFilledQuantity("sell-789")).thenReturn(5);
