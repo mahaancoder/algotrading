@@ -155,8 +155,8 @@ public class OrderCompletionProcessor {
                 System.out.println("🔍 [OrderCompletionProcessor] Looking for HOLDING: " + pendingOrder.getSymbol() +
                                  " broker=" + lookupBroker + " - Found: " + (position != null));
             } else {
-                // Broker-aware lookup: a Shoonya/INDSTOCKS buy must find (and accumulate into)
-                // its own position, not the KITE-keyed one. The 2-arg overload defaults to KITE.
+                // Find the Kite-owned position for this strategy. Legacy non-Kite
+                // metadata is not rerouted through the Kite execution path.
                 String lookupBroker = pendingOrder.getBroker() != null ? pendingOrder.getBroker() : "KITE";
                 position = positionManager.findBySymbolAndStrategy(
                         pendingOrder.getSymbol(), pendingOrder.getStrategy(), lookupBroker);
