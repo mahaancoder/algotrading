@@ -336,7 +336,7 @@ public class SnapshotService {
      * SHOONYA) report availableMargin, holdings amount, and intraday amount.
      */
     private String buildBrokerFundsJson() {
-        String[] brokers = {"KITE", "INDSTOCKS", "SHOONYA"};
+        String[] brokers = {"KITE"};
         Map<String, Double> availableFunds = marginFetchScheduler.getAllBrokerAvailableFunds();
         Map<String, Double> budgets = marginFetchScheduler.getAllBrokerBudgets();
         double multiplier = marginFetchScheduler.getCurrentMultiplier();
