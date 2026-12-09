@@ -126,9 +126,24 @@ public class OrderCompletionProcessor {
                 qty, price, isHolding, broker, route, null);
     }
 
+    private boolean isKitePendingOrder(PendingOrder pendingOrder) {
+        if (pendingOrder == null) return false;
+        if (pendingOrder.getExecutionRoute() != null
+                && pendingOrder.getExecutionRoute() != com.satyam.trading2.broker.ExecutionRoute.KITE) {
+            return false;
+        }
+        String broker = pendingOrder.getBroker();
+        return broker == null || broker.trim().isEmpty() || "KITE".equalsIgnoreCase(broker);
+    }
+
     public void onBuyCompleted(PendingOrder pendingOrder) throws IOException {
         try {
             String orderId = pendingOrder.getOrderId();
+            if (!isKitePendingOrder(pendingOrder)) {
+                System.err.println("🛑 Refusing to apply BUY completion with non-Kite/unknown broker metadata: "
+                        + pendingOrder.getBroker() + " route=" + pendingOrder.getExecutionRoute());
+                return;
+            }
 //            System.out.println("✅ [OrderCompletionProcessor] onBuyCompleted " + pendingOrder.getSymbol()
 //                    + " " + pendingOrder.getStrategy() + " broker=" + pendingOrder.getBroker()
 //                    + " route=" + pendingOrder.getExecutionRoute() + " qty=" + pendingOrder.getFilledQty()
@@ -449,6 +464,11 @@ public class OrderCompletionProcessor {
     public void onSellCompleted(PendingOrder pendingOrder) throws IOException {
         try {
             String sellOrderId = pendingOrder.getOrderId();
+            if (!isKitePendingOrder(pendingOrder)) {
+                System.err.println("🛑 Refusing to apply SELL completion with non-Kite/unknown broker metadata: "
+                        + pendingOrder.getBroker() + " route=" + pendingOrder.getExecutionRoute());
+                return;
+            }
             if(pendingOrder.isCompletionProcessed()) {
                 System.out.println("⚠️ Sell order already processed (idempotency), exiting");
                 return;
