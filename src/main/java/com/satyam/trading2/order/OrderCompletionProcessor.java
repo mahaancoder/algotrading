@@ -43,7 +43,6 @@ public class OrderCompletionProcessor {
     private final LatestPriceHelper latestPriceHelper;
     private final com.satyam.trading2.service.EntryTypeAnalyticsService entryTypeAnalytics;
     private final HoldingMetadataRepository holdingMetadataRepository;
-    private final com.satyam.trading2.broker.BrokerRouter brokerRouter;
     private final BrokerOrderRouter brokerOrderRouter;
     private final com.satyam.trading2.service.MomentumTrailingStateRepository momentumTrailingStateRepository;
 
@@ -68,12 +67,9 @@ public class OrderCompletionProcessor {
     // ─────────────────────────────────────────────────────────────────────
     // Broker-aware sell/target placement.
     //
-    // The buy for a Shoonya/INDstocks position is routed to that broker, so the
-    // corresponding target/exit sell must go to the SAME broker — not Kite.
-    // OrderServiceV2 is Kite-only, so KITE positions keep using it (preserving
-    // its update-target dedup logic); non-KITE positions route through
-    // BrokerRouter so the sell lands at the owning broker AND its fill event
-    // matches the PendingOrder keyed by (broker, brokerOrderId).
+    // Execution and target/exit SELLs are Kite-only. Legacy non-Kite position
+    // metadata is not rerouted; the Kite provider returns no adapter for it,
+    // preserving fail-closed behavior.
     // ─────────────────────────────────────────────────────────────────────
 
     private com.satyam.trading2.broker.ExecutionRoute routeOf(Position position) {
@@ -96,8 +92,7 @@ public class OrderCompletionProcessor {
 
     /**
      * Place/replace a TARGET sell. KITE keeps updateTargetOrder (which cancels the
-     * prior target and dedups holdings); non-KITE cancels the prior target then
-     * places a fresh LIMIT SELL at the owning broker.
+     * prior target and deduplicates holdings.
      * @return broker order id, or null on failure.
      */
     private String placeTargetSell(Position position, String symbol, double price, int qty,
@@ -108,8 +103,7 @@ public class OrderCompletionProcessor {
 
     /**
      * Place a plain LIMIT SELL (no cancel-and-replace). Used for the CNC quick-exit
-     * order and the post-fill re-placed holding sell. KITE uses OrderServiceV2;
-     * non-KITE routes to the owning broker.
+     * order and the post-fill re-placed holding sell. All execution is Kite-only.
      * @return broker order id, or null on failure.
      */
     private String placeLimitSell(Position position, String symbol, double price, int qty,
