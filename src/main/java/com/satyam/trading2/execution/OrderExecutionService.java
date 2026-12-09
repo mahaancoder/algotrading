@@ -197,18 +197,6 @@ public class OrderExecutionService {
 
         // BUY execution is fixed to Kite; no group or fallback route selection remains.
 
-        // ===== DAILY MIS BUY CAPACITY =====
-        // CNC/holding accumulation is outside the daily MIS entry budget.
-        com.satyam.trading2.service.DailyTradeCapacityController.Reservation capacityReservation = null;
-        if (!isHolding) {
-            capacityReservation = dailyTradeCapacityController.reserveMisBuyEntry();
-            if (!capacityReservation.isAllowed()) {
-                signalAnalyticsService.recordSignal(signal, false,
-                        "Daily MIS BUY capacity exhausted or Kite order-book reconciliation unavailable", actualCapital);
-                return null;
-            }
-        }
-
         // ===== STEP 2.5: RISK CHECK (broker-aware — checks per-broker + global capital) =====
         RiskManager.RiskCheckResult riskCheck = riskManager.checkSignalSafety(symbol, strategy, actualCapital, entry, state, isHolding, brokerName);
         if (!riskCheck.isSafe()) {
@@ -238,6 +226,21 @@ public class OrderExecutionService {
             return null;
         }
 
+        // ===== DAILY MIS BUY CAPACITY =====
+        // Reserve only after all local risk/capital gates pass, immediately before
+        // broker submission. CNC/holding accumulation is outside this MIS budget.
+        com.satyam.trading2.service.DailyTradeCapacityController.Reservation capacityReservation = null;
+        if (!isHolding) {
+            capacityReservation = dailyTradeCapacityController.reserveMisBuyEntry();
+            if (!capacityReservation.isAllowed()) {
+                riskManager.releaseCapital(strategy, actualCapital, brokerName);
+                riskManager.releaseCapitalForSymbol(symbol, actualCapital);
+                signalAnalyticsService.recordSignal(signal, false,
+                        "Daily MIS BUY capacity exhausted or Kite order-book reconciliation unavailable", actualCapital);
+                return null;
+            }
+        }
+
         com.satyam.trading2.service.DailyTradeCapacityController.Reservation finalCapacityReservation = capacityReservation;
         boolean brokerSubmissionAttempted = false;
         try {
@@ -262,7 +265,9 @@ public class OrderExecutionService {
             if (response == null || !response.isAccepted() || response.getBrokerOrderId() == null) {
                 riskManager.releaseCapital(strategy, actualCapital, brokerName);
                 riskManager.releaseCapitalForSymbol(symbol, actualCapital);
-                if (finalCapacityReservation != null) dailyTradeCapacityController.releaseReservation(finalCapacityReservation.getToken());
+                if (finalCapacityReservation != null && response != null && !response.isAccepted()) {
+                    dailyTradeCapacityController.releaseReservation(finalCapacityReservation.getToken());
+                }
                 String reason = response != null ? response.getRejectionReason() : "Broker returned null response";
                 // Record every Kite broker rejection so failed submissions remain visible.
                 log.warn("❌ [OrderExecution] {} {} order REJECTED by {} → {}",
