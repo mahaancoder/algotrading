@@ -225,9 +225,7 @@
 </div>
 
 <div class="card">
-    <h3>Strategy P&L</h3>
-    <div class="strat-grid" id="strategyCards"></div>
-    <h3 style="margin-top:16px;">Kite P&amp;L</h3>
+    <h3>Kite P&amp;L</h3>
     <div class="broker-pnl-grid" id="brokerPnlCards"></div>
 </div>
 
@@ -362,7 +360,6 @@
     const ws = new WebSocket("wss://" + window.location.host + "/live");
 
     const openPositions={};
-    const strategyPnL={};
     const brokerPnL={};
     const holdings = {};
     const closedTrades = [];
@@ -610,23 +607,6 @@
     }
 
     // ─────────────────────────────────────────────────────────────────────
-    // Render: Strategy P&L cards
-    // ─────────────────────────────────────────────────────────────────────
-    function renderStrategyCards(){
-        let html='';
-        for(let s in strategyPnL){
-            let v=strategyPnL[s];
-            let cls=v>=0?'green':'red';
-            html+=`
-            <div class='strat'>
-                <div class='small'>${s}</div>
-                <div class='${cls}'>${v.toFixed(2)}</div>
-            </div>`;
-        }
-        document.getElementById('strategyCards').innerHTML=html;
-    }
-
-    // ─────────────────────────────────────────────────────────────────────
     // Render: Kite P&L card
     // ─────────────────────────────────────────────────────────────────────
     function renderBrokerPnLCards(){
@@ -729,7 +709,7 @@
     function renderBrokerFundsCards(brokers){
         let html='';
         if(!brokers) return;
-        brokers.forEach(item => {
+        brokers.filter(item => item.broker === 'KITE').forEach(item => {
             let avail = item.availableMargin || 0;
             let capital = item.capital || 0;
             let multiplier = item.multiplier || 0;
@@ -807,7 +787,6 @@
 
     function resetDashboard(){
         for(let k in openPositions) delete openPositions[k];
-        for(let k in strategyPnL) delete strategyPnL[k];
         for(let k in brokerPnL) delete brokerPnL[k];
         for(let k in holdings) delete holdings[k];
         closedTrades.length = 0;
@@ -816,7 +795,6 @@
         document.getElementById("todaysPnl").innerText = 0;
         document.getElementById("totalPnl").innerText = 0;
         document.getElementById("openCount").innerText = 0;
-        document.getElementById("strategyCards").innerHTML = "";
         document.getElementById("brokerPnlCards").innerHTML = "";
         document.getElementById("brokerFundsCards").innerHTML = "";
         console.log("✅ Dashboard reset - waiting for snapshot data...");
@@ -858,11 +836,6 @@
             let key = msg.symbol + "_" + msg.strategy + "_" + (msg.broker||'KITE');
             holdings[key] = msg;
             throttledRender();
-        }
-
-        if(msg.type==='STRATEGY_PNL'){
-            strategyPnL[msg.strategy]=msg.pnl;
-            renderStrategyCards();
         }
 
         if(msg.type==='BROKER_PNL'){
