@@ -332,8 +332,8 @@ public class SnapshotService {
     }
 
     /**
-     * Build the BROKER_FUNDS message: for each broker (KITE / INDSTOCKS /
-     * SHOONYA) report availableMargin, holdings amount, and intraday amount.
+     * Build the BROKER_FUNDS message for Kite: available margin, holdings
+     * amount, and amount used in today's open intraday positions.
      */
     private String buildBrokerFundsJson() {
         String[] brokers = {"KITE"};
