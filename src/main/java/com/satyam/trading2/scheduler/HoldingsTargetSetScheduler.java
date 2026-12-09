@@ -2,7 +2,6 @@ package com.satyam.trading2.scheduler;
 
 import com.satyam.trading2.datamodel.PendingOrder;
 import com.satyam.trading2.datamodel.Position;
-import com.satyam.trading2.datamodel.TradeSide;
 import com.satyam.trading2.domain.service.OrderExecutor;
 import com.satyam.trading2.domain.service.PositionManager;
 import com.satyam.trading2.order.BrokerOrderRouter;
@@ -16,7 +15,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
-import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
