@@ -168,6 +168,7 @@ public class MomentumTrailingExitService {
             try {
                 if (position == null || !position.isOpen()
                         || position.getPositionType() != Position.PositionType.INTRADAY
+                        || !MomentumTrailingPolicy.isManagedStrategy(position.getStrategy())
                         || !brokerOrderRouter.isKite(position)
                         || !MomentumTrailingPolicy.isManagedPosition(position, pendingOrderRepository)) continue;
                 MomentumTrailingState state = getOrCreateState(position, LocalDate.now(ZONE).toString());
@@ -236,6 +237,7 @@ public class MomentumTrailingExitService {
         for (Position position : positions) {
             if (position == null || !position.isOpen()
                     || position.getPositionType() != Position.PositionType.INTRADAY
+                    || !MomentumTrailingPolicy.isManagedStrategy(position.getStrategy())
                     || !brokerOrderRouter.isKite(position)) continue;
             // Periodic full-position reconciliation is now a fallback dispatch.
             // Broker calls for one symbol no longer block scanning/dispatching others.
@@ -327,6 +329,7 @@ public class MomentumTrailingExitService {
     private void processPositionManagement(Position position) {
         if (!enabled || position == null || !position.isOpen()
                 || position.getPositionType() != Position.PositionType.INTRADAY
+                || !MomentumTrailingPolicy.isManagedStrategy(position.getStrategy())
                 || !brokerOrderRouter.isKite(position)
                 || !MomentumTrailingPolicy.isStateStoreWritable(environment)) return;
         String today = LocalDate.now(ZONE).toString();
