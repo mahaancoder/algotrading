@@ -50,6 +50,19 @@ public class BrokerOrderRouter {
         }
     }
 
+    /** Stable broker key for position-scoped locks and pending-order lookups.
+     * Unknown explicit labels are preserved as keys but are never executable.
+     */
+    public String brokerOf(Position position) {
+        if (position == null) return null;
+        String broker = position.getBroker();
+        if (broker != null && !broker.trim().isEmpty()) {
+            return broker.trim().toUpperCase(java.util.Locale.ROOT);
+        }
+        ExecutionRoute route = routeOf(position);
+        return route != null ? route.name() : null;
+    }
+
     /** True if this position is owned by Kite (uses OrderServiceV2). */
     public boolean isKite(Position position) {
         return routeOf(position) == ExecutionRoute.KITE;
