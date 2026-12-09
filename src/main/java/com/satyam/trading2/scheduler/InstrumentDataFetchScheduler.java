@@ -27,8 +27,6 @@ public class InstrumentDataFetchScheduler {
     private final OrderServiceV2 orderServiceV2;
     private final EMAService emaService;
     private final RelativeStrengthService relativeStrengthService;
-    private final TradeMetricsCollector tradeMetricsCollector;
-    private final MarketContextBuilder marketContextBuilder;
     private final StockSelectionService stockSelectionService;
     private final KiteConfig kiteConfig;
     private final RateLimiter rateLimiter;
@@ -43,17 +41,6 @@ public class InstrumentDataFetchScheduler {
     public void fetchPreviousCloseData() {
         loadPreviousCloseForNIfty500(Nifty500Stocks.Nifty500tokenToInstrument.keySet());
     }
-
-    @Scheduled(cron = "0 20 09 * * MON-FRI", zone = "Asia/Kolkata")
-    public void fetchOpeningRangeAndVwap() {
-        try {
-            collectOpeningRangeHighLow();
-        } catch (Exception e) {
-            System.err.println("❌ Failed to fetch opening range data: " + e.getMessage());
-            e.printStackTrace();
-        }
-    }
-
 
 
     public void fetchInstrumentTokenCircuitLimitsTodayOpen(){
@@ -116,7 +103,6 @@ public class InstrumentDataFetchScheduler {
                 continue;
             }
 
-            marketContextBuilder.setPreviousClose(symbol, previousClose);
             stockSelectionService.setPreviousClose(symbol, previousClose);
             loadedCount++;
         }
@@ -255,157 +241,4 @@ public class InstrumentDataFetchScheduler {
         System.out.println("📊 Enriched " + enrichedCount + " instruments with circuit limits and OHLC data");
     }
 
-    private void collectOpeningRangeHighLow() {
-        System.out.println("📊 [09:20] Starting opening range collection (9:15 - 9:20 only)...");
-        System.out.println("📊 Total stocks to process: " + instrumentTokenMap.size());
-
-        KiteConnect kiteConnect = new KiteConnect(kiteConfig.getApiKey());
-        kiteConnect.setAccessToken(kiteConfig.getAccessToken());
-
-        // Set fromDate to today at 09:15:00 AM
-        Calendar cal = Calendar.getInstance();
-        cal.set(Calendar.HOUR_OF_DAY, 9);
-        cal.set(Calendar.MINUTE, 15);
-        cal.set(Calendar.SECOND, 0);
-        cal.set(Calendar.MILLISECOND, 0);
-        Date fromDate = cal.getTime();
-
-        // Set toDate to today at 09:20:00 AM
-        cal.set(Calendar.MINUTE, 20);
-        cal.set(Calendar.SECOND, 0);
-        cal.set(Calendar.MILLISECOND, 0);
-        Date toDate = cal.getTime();
-
-        int successCount = 0;
-        int failureCount = 0;
-        int processedCount = 0;
-        int totalSymbols = instrumentTokenMap.size();
-        List<String> failedSymbols = new ArrayList<>();
-        List<String> noDataSymbols = new ArrayList<>();
-
-        for (Map.Entry<String, String> entry : instrumentTokenMap.entrySet()) {
-            String symbol = entry.getKey();
-            String token = entry.getValue();
-            processedCount++;
-
-            // Progress indicator every 50 stocks
-            if (processedCount % 50 == 0) {
-                System.out.println("📊 Progress: " + processedCount + "/" + totalSymbols +
-                                 " (Success: " + successCount + ", Failed: " + failureCount + ")");
-            }
-
-            try {
-                rateLimiter.acquire("historicalData.openingRange");
-                HistoricalData historicalData = kiteConnect.getHistoricalData(
-                        fromDate,
-                        toDate,
-                        token,
-                        "minute",  // Use 1-minute interval to get more granular data
-                        false,
-                        false
-                );
-
-                rateLimiter.recordSuccessfulResponse();
-                if (historicalData == null || historicalData.dataArrayList == null || historicalData.dataArrayList.isEmpty()) {
-                    failureCount++;
-                    if (noDataSymbols.size() < 10) {
-                        noDataSymbols.add(symbol);
-                    }
-                    continue;
-                }
-
-                List<HistoricalData> candles = historicalData.dataArrayList;
-
-                // Calculate high and low from candles ONLY in the 9:15 - 9:20 range
-                double high = Double.MIN_VALUE;
-                double low = Double.MAX_VALUE;
-                int candlesProcessed = 0;
-
-                // Create SimpleDateFormat to parse candle timestamps
-                SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
-
-                for (HistoricalData candle : candles) {
-                    // Filter: Only include candles with timestamp between 9:15 and 9:20
-                    try {
-                        if (candle.timeStamp != null) {
-                            Date candleTime = sdf.parse(candle.timeStamp);
-                            // Check if candle is within 9:15 - 9:20 window (candleTime >= fromDate && candleTime < toDate)
-                            if (!candleTime.before(fromDate) && candleTime.before(toDate)) {
-                                if (candle.high > high) high = candle.high;
-                                if (candle.low < low) low = candle.low;
-                                candlesProcessed++;
-                            }
-                        }
-                    } catch (Exception e) {
-                        // Skip candles with invalid timestamps
-                        continue;
-                    }
-                }
-
-                // Only set the range if we actually processed candles in the time window
-                if (candlesProcessed > 0 && high != Double.MIN_VALUE && low != Double.MAX_VALUE) {
-                    MarketContextBuilder.OpeningRange range = new MarketContextBuilder.OpeningRange();
-                    range.high = high;
-                    range.low = low;
-                    MarketContextBuilder.setOpeningRangeMap(symbol, range);
-                    successCount++;
-                } else {
-                    failureCount++;
-                    if (noDataSymbols.size() < 10) {
-                        noDataSymbols.add(symbol);
-                    }
-                }
-
-            } catch (KiteException e) {
-                if (e.getMessage() != null && (e.getMessage().contains("429")
-                        || e.getMessage().toLowerCase(java.util.Locale.ROOT).contains("rate limit")
-                        || e.getMessage().toLowerCase(java.util.Locale.ROOT).contains("too many requests"))) {
-                    rateLimiter.tripCircuitBreaker(15000L);
-                }
-                failureCount++;
-                if (failedSymbols.size() < 10) {
-                    failedSymbols.add(symbol + " (KiteEx: " + e.getMessage() + ")");
-                }
-
-                // If rate limit error, add longer delay
-                if (e.getMessage() != null &&
-                    (e.getMessage().contains("Too many requests") ||
-                     e.getMessage().contains("rate limit"))) {
-                    System.out.println("⚠️ Rate limit hit, pausing for 2 seconds...");
-                    try {
-                        Thread.sleep(2000);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                    }
-                }
-            } catch (IOException e) {
-                failureCount++;
-                if (failedSymbols.size() < 10) {
-                    failedSymbols.add(symbol + " (IO: " + e.getMessage() + ")");
-                }
-            } catch (Exception e) {
-                failureCount++;
-                if (failedSymbols.size() < 10) {
-                    failedSymbols.add(symbol + " (Other: " + e.getMessage() + ")");
-                }
-            }
-        }
-
-        // ===== FINAL SUMMARY =====
-        System.out.println("========================================");
-        System.out.println("✅ Opening range collection complete:");
-        System.out.println("   Total stocks: " + totalSymbols);
-        System.out.println("   ✅ Success: " + successCount + " (" +
-                         String.format("%.1f", (successCount * 100.0 / totalSymbols)) + "%)");
-        System.out.println("   ❌ Failed: " + failureCount + " (" +
-                         String.format("%.1f", (failureCount * 100.0 / totalSymbols)) + "%)");
-
-        if (!noDataSymbols.isEmpty()) {
-            System.out.println("   📋 First 10 symbols with no data: " + noDataSymbols);
-        }
-        if (!failedSymbols.isEmpty()) {
-            System.out.println("   📋 First 10 failed symbols: " + failedSymbols);
-        }
-        System.out.println("========================================");
-    }
 }
