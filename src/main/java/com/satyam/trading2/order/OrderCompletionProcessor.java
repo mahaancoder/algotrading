@@ -45,6 +45,7 @@ public class OrderCompletionProcessor {
     private final HoldingMetadataRepository holdingMetadataRepository;
     private final BrokerOrderRouter brokerOrderRouter;
     private final com.satyam.trading2.service.MomentumTrailingStateRepository momentumTrailingStateRepository;
+    private final com.satyam.trading2.service.DailyTradeCapacityController dailyTradeCapacityController;
 
 
     // Async executor for non-blocking broadcasts
@@ -152,6 +153,9 @@ public class OrderCompletionProcessor {
                 System.out.println("⚠️ [OrderCompletionProcessor] Order not completed, exiting onBuyCompleted: " + orderId);
                 return;
             }
+
+            // Count only broker-confirmed fully executed MIS BUY orders.
+            dailyTradeCapacityController.onBuyCompleted(pendingOrder);
 
             // Persist daily blacklist only after a fully broker-confirmed BUY completion.
             try {
