@@ -25,6 +25,7 @@ momentum.trailing.entry-cutoff=14:55
 momentum.trailing.eod-cutoff=15:00
 momentum.trailing.mis-squareoff-deadline=15:20
 momentum.trailing.poll-ms=1000
+momentum.trailing.worker-threads=4
 momentum.trailing.action-interval-ms=1000
 momentum.trailing.buy-cancel-retry-ms=5000
 momentum.trailing.alert-repeat-ms=60000
@@ -41,6 +42,15 @@ momentum.trailing.round-trip-cost-percent.KITE=${KITE_ROUND_TRIP_COST_PERCENT:0.
 ```
 
 The percentage is an estimate used to calculate the break-even floor; it is not a broker-generated exact charges quote. With the default `0.0`, the stop limit must remain at/above gross break-even. Set `KITE_ROUND_TRIP_COST_PERCENT` (or the Spring property) to a positive value calibrated against actual contract notes if a net-of-cost floor is required. The initial stop is still only submitted after the configured price-recovery activation threshold. Set the MIS square-off deadline per broker; the 15:20 fallback is not a verified universal broker deadline.
+
+## Execution responsiveness
+
+- Each accepted Kite tick updates the latest price snapshot and evaluates the affected momentum position inline. The WebSocket callback does not perform broker REST calls or wait for the order-management workers.
+- A meaningful activation, trailing-trigger increase, or trigger crossing dispatches that position immediately to an independent worker pool. Trigger/activation work is prioritised ahead of periodic reconciliation.
+- Work is coalesced per position. A newer urgent event while that position is already queued/processing marks it dirty for another pass; it is not allowed to create duplicate concurrent management for the same position.
+- The periodic `momentum.trailing.poll-ms` scan remains a recovery/reconciliation fallback, not the primary wake-up mechanism. Broker work for different symbols can proceed on separate workers; the default is four workers, configurable from one to eight.
+- The application retains a conservative global order-write ceiling of 9/s and 350/min. BUY writes are capped at 7/s and 300/min, reserving up to two writes/second and 50 writes/minute for SELL operations. These limits are application safety margins below the stated broker ceiling; SELLs still pass through the existing inventory/reservation authorization.
+- The existing `momentum.trailing.action-interval-ms` guard remains in place. In particular, a locally detected trigger still observes the configured grace interval before controlled limit repricing; the event-driven worker does not bypass broker-order reconciliation or that grace.
 
 ## Broker and market-data limitations
 

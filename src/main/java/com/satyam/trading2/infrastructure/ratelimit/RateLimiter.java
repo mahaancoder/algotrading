@@ -12,7 +12,8 @@ import java.util.Map;
  * Kite's documented endpoint-specific rate limits, enforced centrally across
  * all application threads and both REST/SDK callers:
  * quote 1/s, historical candles 3/s, other endpoints 10/s, order placement
- * 10/s and 400/min. Slight safety margins are applied to non-quote buckets.
+ * 10/s and 400/min. Application order writes are capped at 9/s and 350/min;
+ * BUY writes are additionally capped at 7/s and 300/min to reserve capacity for SELLs.
  * A 429 applies a bounded account-wide cooldown. No order is retried here.
  */
 @Slf4j
@@ -38,6 +39,10 @@ public class RateLimiter {
     private static final long MAX_429_BACKOFF_MS = 30000L;
 
     private final Map<Bucket, Deque<Long>> requests = new EnumMap<>(Bucket.class);
+    // Subset of ORDER_PLACE timestamps used to reserve two writes/second for SELLs.
+    private final Deque<Long> buyOrderRequests = new ArrayDeque<>();
+    private static final int MAX_BUY_ORDER_WRITES_PER_SECOND = 7;
+    private static final int MAX_BUY_ORDER_WRITES_PER_MINUTE = 300;
     private long circuitBreakerUntil;
     private int consecutive429;
     private long totalRequests, throttledRequests, circuitBreakerTrips;
@@ -57,20 +62,34 @@ public class RateLimiter {
                 continue;
             }
             cleanup(timestamps, now);
+            cleanup(buyOrderRequests, now);
             long sec = count(timestamps, now, SECOND_WINDOW_MS);
             long min = bucket.perMinute > 0 ? count(timestamps, now, MINUTE_WINDOW_MS) : 0;
+            boolean buyOrderWrite = bucket == Bucket.ORDER_PLACE
+                    && apiName != null && apiName.toLowerCase(java.util.Locale.ROOT).contains("buy");
+            long buySec = buyOrderWrite ? count(buyOrderRequests, now, SECOND_WINDOW_MS) : 0;
+            long buyMin = buyOrderWrite ? count(buyOrderRequests, now, MINUTE_WINDOW_MS) : 0;
             boolean secondLimited = sec >= bucket.perSecond;
             boolean minuteLimited = bucket.perMinute > 0 && min >= bucket.perMinute;
-            if (!secondLimited && !minuteLimited) {
+            boolean buySecondLimited = buyOrderWrite && buySec >= MAX_BUY_ORDER_WRITES_PER_SECOND;
+            boolean buyMinuteLimited = buyOrderWrite && buyMin >= MAX_BUY_ORDER_WRITES_PER_MINUTE;
+            if (!secondLimited && !minuteLimited && !buySecondLimited && !buyMinuteLimited) {
                 timestamps.addLast(now);
+                if (buyOrderWrite) buyOrderRequests.addLast(now);
                 totalRequests++;
                 return;
             }
             long waitSec = secondLimited ? untilOldestExpires(timestamps, now, SECOND_WINDOW_MS) : 0L;
+            long waitBuySecond = buySecondLimited
+                    ? untilOldestExpires(buyOrderRequests, now, SECOND_WINDOW_MS) : 0L;
+            long waitBuyMinute = buyMinuteLimited
+                    ? untilOldestExpires(buyOrderRequests, now, MINUTE_WINDOW_MS) : 0L;
             long waitMin = minuteLimited ? untilOldestExpires(timestamps, now, MINUTE_WINDOW_MS) : 0L;
             throttledRequests++;
-            waitFor(Math.max(1L, Math.max(waitSec, waitMin) + 10L), apiName,
-                    bucket.name() + " endpoint quota");
+            waitFor(Math.max(1L, Math.max(Math.max(waitSec, waitMin),
+                            Math.max(waitBuySecond, waitBuyMinute)) + 10L), apiName,
+                    (buySecondLimited || buyMinuteLimited) ? "BUY reserved order-write quota"
+                            : bucket.name() + " endpoint quota");
         }
     }
 
@@ -148,6 +167,7 @@ public class RateLimiter {
         consecutive429 = 0;
         circuitBreakerUntil = 0;
         requests.values().forEach(Deque::clear);
+        buyOrderRequests.clear();
         notifyAll();
     }
 
