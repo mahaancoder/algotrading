@@ -38,7 +38,7 @@ public class PendingOrderRecoveryService {
 
     private static final long MIN_ORDER_AGE_MS = 30_000L;
 
-    private final BrokerRouter brokerRouter;
+    private final KiteBrokerProvider kiteBrokerProvider;
     private final OrderServiceV2 orderServiceV2;
     private final PendingOrderRepository pendingOrderRepository;
     private final BrokerOrderEventProcessor brokerOrderEventProcessor;
@@ -118,7 +118,7 @@ public class PendingOrderRecoveryService {
                     pending.getBrokerOrderId());
             return;
         }
-        Broker broker = brokerRouter.getBroker(route);
+        Broker broker = kiteBrokerProvider.getBroker(route);
         if (broker == null) {
             log.warn("[PendingOrderRecovery] No broker registered for {} order {}; reservation retained",
                     route, pending.getBrokerOrderId());

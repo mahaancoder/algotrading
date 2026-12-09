@@ -99,30 +99,6 @@
             box-shadow:0 5px 14px rgba(255,153,51,0.4);
         }
 
-        /* Broker toggle buttons */
-        .broker-toggle-btn{
-            padding:10px 20px;
-            font-size:12px;
-            font-weight:600;
-            border:none;
-            border-radius:6px;
-            cursor:pointer;
-            transition:all 0.3s ease;
-            box-shadow:0 3px 10px rgba(0,0,0,0.3);
-            min-width:110px;
-        }
-        .broker-toggle-btn.enabled{background:#00d4aa;color:#000}
-        .broker-toggle-btn.enabled:hover{background:#00ffcc;transform:translateY(-1px)}
-        .broker-toggle-btn.disabled{background:#ff5555;color:#fff}
-        .broker-toggle-btn.disabled:hover{background:#ff3333;transform:translateY(-1px)}
-        .broker-toggle-btn.kite-locked{background:#333;color:#666;cursor:not-allowed;opacity:0.6}
-
-        /* Default broker selector */
-        .default-broker-box{display:flex;align-items:center;gap:8px;padding:6px 12px;background:#1a1a1a;border:1px solid #333;border-radius:6px}
-        .default-broker-box label{color:#999;font-size:12px;font-weight:600}
-        .default-broker-select{background:#0d0d0d;color:#00d4aa;border:1px solid #444;border-radius:4px;padding:6px 10px;font-size:12px;font-weight:600;cursor:pointer}
-        .default-broker-select:hover{border-color:#00d4aa}
-
         /* Reserved capital button */
         .reserved-btn{padding:8px 14px;font-size:12px;font-weight:700;border:none;border-radius:6px;cursor:pointer;transition:all 0.2px}
         .reserved-btn.danger{background:#ff5555;color:#fff}
@@ -141,11 +117,9 @@
         /* Broker badges */
         .broker-badge{display:inline-block;padding:2px 8px;border-radius:4px;font-size:10px;font-weight:700;text-transform:uppercase}
         .broker-KITE{background:#00d4aa;color:#000}
-        .broker-INDSTOCKS{background:#3b82f6;color:#fff}
-        .broker-SHOONYA{background:#ff9933;color:#000}
 
         /* Broker P&L sub-cards */
-        .broker-pnl-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+        .broker-pnl-grid{display:grid;grid-template-columns:repeat(1,minmax(220px,360px));gap:8px;margin-top:10px}
     </style>
 </head>
 <body>
@@ -167,23 +141,6 @@
     <button id="cashFlowModeBtn" class="product-toggle-btn enabled" onclick="cycleCashFlowMode()">
         CASHFLOW: HIGH
     </button>
-    <button id="kiteToggleBtn" class="broker-toggle-btn kite-locked" disabled>
-        KITE 🔒
-    </button>
-    <button id="indstocksToggleBtn" class="broker-toggle-btn enabled" onclick="toggleBroker('INDSTOCKS')">
-        INDSTOCKS ON
-    </button>
-    <button id="shoonyaToggleBtn" class="broker-toggle-btn enabled" onclick="toggleBroker('SHOONYA')">
-        SHOONYA ON
-    </button>
-    <div class="default-broker-box">
-        <label for="defaultBrokerSelect">Default Broker</label>
-        <select id="defaultBrokerSelect" class="default-broker-select" onchange="setDefaultBroker(this.value)">
-            <option value="KITE">KITE</option>
-            <option value="INDSTOCKS">INDSTOCKS</option>
-            <option value="SHOONYA">SHOONYA</option>
-        </select>
-    </div>
 </div>
 
 <h1>🤖 Kite Pro Trader (Paper Trading Live)</h1>
@@ -270,13 +227,13 @@
 <div class="card">
     <h3>Strategy P&L</h3>
     <div class="strat-grid" id="strategyCards"></div>
-    <h3 style="margin-top:16px;">Broker P&L</h3>
+    <h3 style="margin-top:16px;">Kite P&amp;L</h3>
     <div class="broker-pnl-grid" id="brokerPnlCards"></div>
 </div>
 
 <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <h3 style="margin-bottom:0;">Broker Funds &amp; Usage</h3>
+        <h3 style="margin-bottom:0;">Kite Funds &amp; Usage</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button id="refreshPositionsBtn" class="reserved-btn secondary" onclick="forceRefreshPositions()">↻ Refresh Positions</button>
             <button id="refreshMarginsBtn" class="reserved-btn secondary" onclick="forceRefreshMargins()">↻ Refresh Margins</button>
@@ -670,11 +627,11 @@
     }
 
     // ─────────────────────────────────────────────────────────────────────
-    // Render: Broker P&L cards (Kite / INDstocks / Shoonya)
+    // Render: Kite P&L card
     // ─────────────────────────────────────────────────────────────────────
     function renderBrokerPnLCards(){
         let html='';
-        let brokers=['KITE','INDSTOCKS','SHOONYA'];
+        let brokers=['KITE'];
         for(let b of brokers){
             let v=brokerPnL[b]||0;
             let cls=v>=0?'green':'red';
@@ -688,7 +645,7 @@
     }
 
     // ─────────────────────────────────────────────────────────────────────
-    // Render: Broker Funds & Usage cards (available margin, holdings, intraday)
+    // Render: Kite funds and usage card
     // ─────────────────────────────────────────────────────────────────────
     let momentumTrailingRuntimeEnabled = true;
     function renderMomentumTrailingStatus(data){
@@ -960,18 +917,6 @@
             }
         }
 
-        if(msg.type==='BROKER_TOGGLE'){
-            if(msg.broker && msg.broker !== 'KITE') {
-                updateBrokerToggleUI(msg.broker, msg.enabled);
-            }
-        }
-
-        if(msg.type==='DEFAULT_BROKER'){
-            if(msg.broker) {
-                updateDefaultBrokerUI(msg.broker);
-            }
-        }
-
         if(msg.type==='PNL'){
             document.getElementById('totalPnl').innerText=msg.value;
         }
@@ -1195,85 +1140,6 @@
 
     fetchCashFlowStatus();
 
-    // ─────────────────────────────────────────────────────────────────────
-    // Broker Toggle Functions (enable/disable trading per broker)
-    // ─────────────────────────────────────────────────────────────────────
-    function toggleBroker(brokerName) {
-        const btn = document.getElementById(brokerName.toLowerCase() + 'ToggleBtn');
-        if (!btn) return;
-        btn.disabled = true;
-
-        fetch('/api/broker/toggle?broker=' + brokerName, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
-        })
-        .then(response => response.json())
-        .then(data => {
-            updateBrokerToggleUI(data.broker, data.enabled);
-            btn.disabled = false;
-        })
-        .catch(error => {
-            console.error('Error toggling broker ' + brokerName + ':', error);
-            btn.disabled = false;
-            alert('Failed to toggle ' + brokerName + '. Please try again.');
-        });
-    }
-
-    function updateBrokerToggleUI(broker, enabled) {
-        // Normalize broker name to match button IDs
-        const id = broker.toLowerCase() + 'ToggleBtn';
-        const btn = document.getElementById(id);
-        if (!btn) return;
-        if (enabled) {
-            btn.className = 'broker-toggle-btn enabled';
-            btn.innerHTML = broker + ' ON';
-        } else {
-            btn.className = 'broker-toggle-btn disabled';
-            btn.innerHTML = broker + ' OFF';
-        }
-    }
-
-    function fetchBrokerStatus() {
-        fetch('/api/broker/status')
-        .then(response => response.json())
-        .then(data => {
-            if (data.brokers) {
-                for (let broker in data.brokers) {
-                    if (broker === 'KITE') continue; // KITE always enabled
-                    updateBrokerToggleUI(broker, data.brokers[broker]);
-                }
-            }
-        })
-        .catch(error => {
-            console.error('Error fetching broker status:', error);
-        });
-    }
-
-    fetchBrokerStatus();
-
-    // ─────────────────────────────────────────────────────────────────────
-    // Default Broker Selector (fallback route when no group filter matches)
-    // ─────────────────────────────────────────────────────────────────────
-    function setDefaultBroker(brokerName) {
-        const sel = document.getElementById('defaultBrokerSelect');
-        if (sel) sel.disabled = true;
-
-        fetch('/api/broker/default?broker=' + brokerName, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
-        })
-        .then(response => response.json())
-        .then(data => {
-            if (data.broker) updateDefaultBrokerUI(data.broker);
-            if (sel) sel.disabled = false;
-        })
-        .catch(error => {
-            console.error('Error setting default broker ' + brokerName + ':', error);
-            if (sel) sel.disabled = false;
-            alert('Failed to set default broker. Please try again.');
-        });
-    }
-
     function refreshHistoricalDataStatus(){
         fetch('/api/historical-data/download/status')
             .then(r=>r.json())
@@ -1410,23 +1276,6 @@
         .catch(e=>document.getElementById('momentumActionStatus').textContent=e.message);
     }
 
-    function updateDefaultBrokerUI(broker) {
-        const sel = document.getElementById('defaultBrokerSelect');
-        if (sel) sel.value = broker;
-    }
-
-    function fetchDefaultBroker() {
-        fetch('/api/broker/default')
-        .then(response => response.json())
-        .then(data => {
-            if (data.broker) updateDefaultBrokerUI(data.broker);
-        })
-        .catch(error => {
-            console.error('Error fetching default broker:', error);
-        });
-    }
-
-    fetchDefaultBroker();
     loadMomentumState();
 </script>
 

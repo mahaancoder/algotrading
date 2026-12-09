@@ -25,7 +25,6 @@ public class TradingOrchestrator {
 
     private final KiteConfig kiteConfig;
     private final WebSocketService webSocketService;
-    private final MarketContextBuilder marketContextBuilder;
     private final OrderServiceV2 orderServiceV2;
     private final TradeJournalService tradeJournalService;
     private final StockSelectionService stockSelectionService;
@@ -45,7 +44,6 @@ public class TradingOrchestrator {
             System.out.println("❌ Not authenticated");
             return;
         }
-        marketContextBuilder.resetForNewDay();
         started = true;
 
         // ✅ CRITICAL FIX: Ensure instrument data is loaded before starting WebSocket

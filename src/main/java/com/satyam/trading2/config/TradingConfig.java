@@ -48,9 +48,6 @@ public class TradingConfig {
     @Value("${trading.risk.percent:0.5}")
     private double riskPercent;           // % of per-instrument capital to risk per trade
 
-    @Value("${trading.atr.multiplier:2.0}")
-    private double atrMultiplier;         // stop-loss = entry - (ATR × this)
-
     @Value("${trading.rr.ratio:2.0}")
     private double rrRatio;               // risk:reward — target = entry + (risk × this)
 

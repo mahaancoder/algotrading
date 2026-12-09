@@ -36,7 +36,6 @@ public class ReconciliationService {
     private final OrderCompletionProcessor completionProcessor;
     private final RiskManager riskManager;
     private final DipAccumulatorService dipAccumulatorService;
-    private final MarketContextBuilder marketContextBuilder;
     private final HoldingMetadataRepository holdingMetadataRepository;
     private final MomentumTrailingStateRepository momentumTrailingStateRepository;
 

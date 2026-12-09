@@ -1,9 +1,5 @@
 package com.satyam.trading2.scheduler;
 
-import com.satyam.trading2.broker.Broker;
-import com.satyam.trading2.broker.BrokerRouter;
-import com.satyam.trading2.broker.ExecutionRoute;
-import com.satyam.trading2.broker.model.BrokerFunds;
 import com.satyam.trading2.config.KiteConfig;
 import com.satyam.trading2.service.CashFlowMode;
 import com.satyam.trading2.service.CashFlowModeService;
@@ -14,7 +10,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalTime;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -24,14 +19,13 @@ import java.util.concurrent.ConcurrentHashMap;
 public class MarginFetchScheduler {
 
     private final OrderServiceV2 brokerService;
-    private final BrokerRouter brokerRouter;
     private final KiteConfig kiteConfig;
     private final CashFlowModeService cashFlowModeService;
 
     // strategy → max capital (Kite funds × time multiplier) — legacy global map
     private static final Map<String, Double> MAX_CAPITAL_PER_STRATEGY = new ConcurrentHashMap<>();
 
-    // broker → available funds (cached, refreshed by setDailyBudgets)
+    // Kite available funds (cached, refreshed by setDailyBudgets)
     private final Map<String, Double> brokerAvailableFunds = new ConcurrentHashMap<>();
 
 
@@ -43,7 +37,7 @@ public class MarginFetchScheduler {
         refreshBudgets(false);
     }
 
-    /** Force a broker margin refresh from the dashboard, bypassing the scheduled market-open pause. */
+    /** Force a Kite margin refresh from the dashboard, bypassing the scheduled market-open pause. */
     public synchronized Map<String, Object> refreshNow() {
         return refreshBudgets(true);
     }
@@ -87,46 +81,6 @@ public class MarginFetchScheduler {
 //                System.out.println("⚠️ [MarginFetchScheduler] KITE | not authenticated — skipping budget (will retry in 5m)");
             }
 
-            // Fetch funds from all other registered brokers (INDstocks, Shoonya)
-            for (Broker broker : brokerRouter.getAllBrokers()) {
-                String name = broker.getBrokerName();
-                if ("KITE".equals(name)) continue;
-                try {
-                    BrokerFunds funds = broker.getFunds();
-                    if (funds == null) {
-                        brokerStatus.put(name, "failed: broker returned no funds snapshot");
-//                        System.out.println("⚠️ [MarginFetchScheduler] " + name
-//                                + " | getFunds() returned null — skipping (likely not authenticated)");
-                        continue;
-                    }
-                    // Diagnostics: show exactly what the broker reported so a blank
-                    // dashboard can be traced to auth / API / field-mapping issues.
-//                    System.out.println("💰 [MarginFetchScheduler] " + name
-//                            + " | getFunds() → available=₹" + String.format("%.0f", funds.getAvailableMargin())
-//                            + " used=₹" + String.format("%.0f", funds.getUsedMargin())
-//                            + " freeCash=₹" + String.format("%.0f", funds.getFreeCash()));
-                    if (funds.getAvailableMargin() > 0) {
-                        brokerAvailableFunds.put(name, funds.getAvailableMargin());
-                        // Per-broker budget uses the same time-based multiplier
-                        applyTimeBasedBudget(name, funds.getAvailableMargin());
-                        brokerStatus.put(name, "refreshed");
-                    } else {
-                        // Live fetch returned 0 this tick — keep the budget fresh
-                        // against the last known balance if we have one.
-                        Double cached = brokerAvailableFunds.get(name);
-                        if (cached != null && cached > 0) {
-                            applyTimeBasedBudget(name, cached);
-                        } else {
-//                            System.out.println("⚠️ [MarginFetchScheduler] " + name
-//                                    + " | availableMargin is 0 — not caching (check auth / API status / funds field mapping)");
-                        }
-                    }
-                } catch (Exception e) {
-                    brokerStatus.put(name, "failed: " + e.getMessage());
-//                    System.out.println("❌ [MarginFetchScheduler] Failed to fetch funds for "
-//                            + name + ": " + e.getMessage());
-                }
-            }
 
         } catch (Exception e) {
             log.error("❌ Failed to set daily budgets: {}", e.getMessage(), e);
@@ -134,7 +88,8 @@ public class MarginFetchScheduler {
             result.put("message", e.getMessage());
         }
         result.put("success", !brokerStatus.isEmpty() && brokerStatus.values().stream().anyMatch(v -> "refreshed".equals(v)));
-        result.put("brokers", brokerStatus);
+        result.put("broker", "KITE");
+        result.put("status", brokerStatus.getOrDefault("KITE", "not refreshed"));
         result.put("availableFunds", getAllBrokerAvailableFunds());
         result.put("budgets", getAllBrokerBudgets());
         result.put("timestamp", System.currentTimeMillis());
@@ -143,8 +98,7 @@ public class MarginFetchScheduler {
     }
 
     /**
-     * Apply the time-based momentum multiplier to a broker's available funds
-     * and store the resulting budget keyed by broker::strategy.
+     * Apply the time-based momentum multiplier to Kite funds.
      */
     private void applyTimeBasedBudget(String brokerName, double availableFunds) {
         SlotMultiplier slot = currentSlotMultiplier();
@@ -153,13 +107,7 @@ public class MarginFetchScheduler {
 
         double budget = availableFunds * multiplier;
 
-        // Per-broker+strategy budget: "KITE::Dip-Accumulator-Momentum" → budget
-        MAX_CAPITAL_PER_STRATEGY.put(brokerName + "::Dip-Accumulator-Momentum", budget);
-
-        // Also update the legacy global key (Kite only) for backward compat
-        if ("KITE".equals(brokerName)) {
-            MAX_CAPITAL_PER_STRATEGY.put("Dip-Accumulator-Momentum", budget);
-        }
+        MAX_CAPITAL_PER_STRATEGY.put("Dip-Accumulator-Momentum", budget);
 
 //        System.out.println("💰 [MarginFetchScheduler] " + brokerName +
 //                         " | Funds: ₹" + String.format("%.0f", availableFunds) +
@@ -226,59 +174,24 @@ public class MarginFetchScheduler {
         return maxCapital;
     }
 
-    /**
-     * Per-broker max capital for a strategy.
-     * Falls back to the broker's cached available funds (× time multiplier)
-     * if the scheduled budget hasn't been set yet.
-     */
+    /** Kite budget for a strategy. */
     public double getMaxCapitalPerStrategyAndBroker(String strategy, String broker) {
-        String b = broker != null ? broker : "KITE";
-        String key = b + "::" + strategy;
-        Double budget = MAX_CAPITAL_PER_STRATEGY.get(key);
-        if (budget != null) {
-            return budget;
-        }
-        // Fallback: use cached broker funds (if any) with a conservative 1× multiplier
-        Double funds = brokerAvailableFunds.get(b);
-        if (funds != null && funds > 0) {
-            return funds;
-        }
-        // Final fallback: Kite's global budget (so Kite-only setups still work)
-        Double kiteBudget = MAX_CAPITAL_PER_STRATEGY.get(strategy);
-        return kiteBudget != null ? kiteBudget : 100000;
+        return getMaxCapitalPerStrategy(strategy);
     }
 
-    /** Get the cached available funds for a specific broker. */
+    /** Cached Kite available funds. */
     public double getAvailableFundsForBroker(String broker) {
-        String b = broker != null ? broker : "KITE";
-        return brokerAvailableFunds.getOrDefault(b, 0.0);
+        return brokerAvailableFunds.getOrDefault("KITE", 0.0);
     }
 
-    /**
-     * Snapshot of the latest available funds for every known broker
-     * (KITE / INDSTOCKS / SHOONYA). Brokers whose funds haven't been fetched
-     * yet report 0.0. Used by the dashboard's "Broker Funds & Usage" section.
-     */
+    /** Snapshot of Kite available funds. */
     public Map<String, Double> getAllBrokerAvailableFunds() {
-        Map<String, Double> out = new java.util.LinkedHashMap<>();
-        for (String b : new String[]{"KITE", "INDSTOCKS", "SHOONYA"}) {
-            out.put(b, brokerAvailableFunds.getOrDefault(b, 0.0));
-        }
-        return out;
+        return java.util.Collections.singletonMap("KITE", brokerAvailableFunds.getOrDefault("KITE", 0.0));
     }
 
-    /**
-     * Snapshot of the time-multiplied budget (available funds × current
-     * momentum multiplier) for every known broker. Used by the dashboard's
-     * "Broker Funds & Usage" section to show deployable capital, which differs
-     * from raw available margin whenever the multiplier isn't 1×.
-     */
+    /** Snapshot of Kite's time-multiplied deployable budget. */
     public Map<String, Double> getAllBrokerBudgets() {
-        double multiplier = getCurrentMultiplier();
-        Map<String, Double> out = new java.util.LinkedHashMap<>();
-        for (String b : new String[]{"KITE", "INDSTOCKS", "SHOONYA"}) {
-            out.put(b, brokerAvailableFunds.getOrDefault(b, 0.0) * multiplier);
-        }
-        return out;
+        return java.util.Collections.singletonMap("KITE",
+                brokerAvailableFunds.getOrDefault("KITE", 0.0) * getCurrentMultiplier());
     }
 }

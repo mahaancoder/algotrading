@@ -26,7 +26,7 @@ import java.util.List;
  * internals can happen in a later cleanup pass.
  *
  * IMPORTANT: Kite has a dual role — it is ALSO the only market-data source
- * (WebSocketService ticker, CandleAggregator). That market-data role is NOT
+ * (WebSocketService ticker). That market-data role is NOT
  * part of this class; it stays in the market-data layer. KiteBroker is
  * execution-only.
  */

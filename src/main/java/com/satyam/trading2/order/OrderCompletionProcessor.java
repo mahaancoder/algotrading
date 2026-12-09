@@ -10,7 +10,6 @@ import com.satyam.trading2.risk.Exits;
 import com.satyam.trading2.risk.RiskManager;
 import com.satyam.trading2.infrastructure.messaging.BroadcastService;
 import com.satyam.trading2.service.DipAccumulatorService;
-import com.satyam.trading2.service.ExecutionEngine;
 import com.satyam.trading2.service.OrderServiceV2;
 import com.satyam.trading2.service.TradeJournalService;
 import lombok.RequiredArgsConstructor;
@@ -37,7 +36,6 @@ public class OrderCompletionProcessor {
     private final com.satyam.trading2.service.MomentumTradingStateService momentumTradingStateService;
     private final OrderServiceV2 orderServiceV2;
     private final DipAccumulatorService dipAccumulatorService;
-    private final ExecutionEngine executionEngine;
     private final BroadcastService broadcastService;
     private final TradeJournalService tradeJournalService;
     private final PnLCalculator pnlCalculator;
@@ -45,9 +43,6 @@ public class OrderCompletionProcessor {
     private final LatestPriceHelper latestPriceHelper;
     private final com.satyam.trading2.service.EntryTypeAnalyticsService entryTypeAnalytics;
     private final HoldingMetadataRepository holdingMetadataRepository;
-    private final com.satyam.trading2.service.MarketContextBuilder marketContextBuilder;
-    private final com.satyam.trading2.service.TradeMetricsCollector tradeMetricsCollector;
-    private final com.satyam.trading2.broker.BrokerRouter brokerRouter;
     private final BrokerOrderRouter brokerOrderRouter;
     private final com.satyam.trading2.service.MomentumTrailingStateRepository momentumTrailingStateRepository;
 
@@ -72,25 +67,25 @@ public class OrderCompletionProcessor {
     // ─────────────────────────────────────────────────────────────────────
     // Broker-aware sell/target placement.
     //
-    // The buy for a Shoonya/INDstocks position is routed to that broker, so the
-    // corresponding target/exit sell must go to the SAME broker — not Kite.
-    // OrderServiceV2 is Kite-only, so KITE positions keep using it (preserving
-    // its update-target dedup logic); non-KITE positions route through
-    // BrokerRouter so the sell lands at the owning broker AND its fill event
-    // matches the PendingOrder keyed by (broker, brokerOrderId).
+    // Execution and target/exit SELLs are Kite-only. Legacy non-Kite position
+    // metadata is not rerouted; the Kite provider returns no adapter for it,
+    // preserving fail-closed behavior.
     // ─────────────────────────────────────────────────────────────────────
 
     private com.satyam.trading2.broker.ExecutionRoute routeOf(Position position) {
+        if (position == null) return null;
         if (position.getExecutionRoute() != null) return position.getExecutionRoute();
-        if (position.getBroker() != null) {
-            try {
-                return com.satyam.trading2.broker.ExecutionRoute.valueOf(
-                        position.getBroker().trim().toUpperCase(java.util.Locale.ROOT));
-            } catch (IllegalArgumentException ignored) {
-                // Legacy/unknown broker labels use the backward-compatible default.
-            }
+        String broker = position.getBroker();
+        if (broker == null || broker.trim().isEmpty()) {
+            return com.satyam.trading2.broker.ExecutionRoute.KITE;
         }
-        return com.satyam.trading2.broker.ExecutionRoute.KITE;
+        try {
+            return com.satyam.trading2.broker.ExecutionRoute.valueOf(
+                    broker.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            // An explicit unknown broker label must never be treated as Kite.
+            return null;
+        }
     }
 
     /** Cancel an order at the broker that owns the position. */
@@ -100,8 +95,7 @@ public class OrderCompletionProcessor {
 
     /**
      * Place/replace a TARGET sell. KITE keeps updateTargetOrder (which cancels the
-     * prior target and dedups holdings); non-KITE cancels the prior target then
-     * places a fresh LIMIT SELL at the owning broker.
+     * prior target and deduplicates holdings.
      * @return broker order id, or null on failure.
      */
     private String placeTargetSell(Position position, String symbol, double price, int qty,
@@ -112,8 +106,7 @@ public class OrderCompletionProcessor {
 
     /**
      * Place a plain LIMIT SELL (no cancel-and-replace). Used for the CNC quick-exit
-     * order and the post-fill re-placed holding sell. KITE uses OrderServiceV2;
-     * non-KITE routes to the owning broker.
+     * order and the post-fill re-placed holding sell. All execution is Kite-only.
      * @return broker order id, or null on failure.
      */
     private String placeLimitSell(Position position, String symbol, double price, int qty,
@@ -133,9 +126,24 @@ public class OrderCompletionProcessor {
                 qty, price, isHolding, broker, route, null);
     }
 
+    private boolean isKitePendingOrder(PendingOrder pendingOrder) {
+        if (pendingOrder == null) return false;
+        if (pendingOrder.getExecutionRoute() != null
+                && pendingOrder.getExecutionRoute() != com.satyam.trading2.broker.ExecutionRoute.KITE) {
+            return false;
+        }
+        String broker = pendingOrder.getBroker();
+        return broker == null || broker.trim().isEmpty() || "KITE".equalsIgnoreCase(broker);
+    }
+
     public void onBuyCompleted(PendingOrder pendingOrder) throws IOException {
         try {
             String orderId = pendingOrder.getOrderId();
+            if (!isKitePendingOrder(pendingOrder)) {
+                System.err.println("🛑 Refusing to apply BUY completion with non-Kite/unknown broker metadata: "
+                        + pendingOrder.getBroker() + " route=" + pendingOrder.getExecutionRoute());
+                return;
+            }
 //            System.out.println("✅ [OrderCompletionProcessor] onBuyCompleted " + pendingOrder.getSymbol()
 //                    + " " + pendingOrder.getStrategy() + " broker=" + pendingOrder.getBroker()
 //                    + " route=" + pendingOrder.getExecutionRoute() + " qty=" + pendingOrder.getFilledQty()
@@ -165,8 +173,8 @@ public class OrderCompletionProcessor {
                 System.out.println("🔍 [OrderCompletionProcessor] Looking for HOLDING: " + pendingOrder.getSymbol() +
                                  " broker=" + lookupBroker + " - Found: " + (position != null));
             } else {
-                // Broker-aware lookup: a Shoonya/INDSTOCKS buy must find (and accumulate into)
-                // its own position, not the KITE-keyed one. The 2-arg overload defaults to KITE.
+                // Find the Kite-owned position for this strategy. Legacy non-Kite
+                // metadata is not rerouted through the Kite execution path.
                 String lookupBroker = pendingOrder.getBroker() != null ? pendingOrder.getBroker() : "KITE";
                 position = positionManager.findBySymbolAndStrategy(
                         pendingOrder.getSymbol(), pendingOrder.getStrategy(), lookupBroker);
@@ -438,21 +446,6 @@ public class OrderCompletionProcessor {
             buyEvent.setBroker(position.getBroker() != null ? position.getBroker() : "KITE");
             tradeJournalService.saveEvent(buyEvent);
 
-            // ===== COLLECT TRADE METRICS =====
-            String metricsBroker = pendingOrder.getBroker() != null ? pendingOrder.getBroker() :
-                    (position.getBroker() != null ? position.getBroker() : "KITE");
-            tradeMetricsCollector.collectMetrics(
-                symbol,
-                pendingOrder.getStrategy(),
-                pendingOrder.getAvgPrice(),
-                pendingOrder.getFilledQty(),
-                pendingOrder.getOrderId(),
-                position.getEntryType(),
-                isHolding,
-                executionEngine.symbolMarketContext.get(symbol),
-                metricsBroker
-            );
-
             // Broadcast using type-safe DTO
             String entryType = position.getEntryType() != null ? position.getEntryType().name() : null;
             broadcastService.broadcastBuy(symbol, pendingOrder.getStrategy(), pendingOrder.getAvgPrice(), pendingOrder.getFilledQty(), entryType);
@@ -471,6 +464,11 @@ public class OrderCompletionProcessor {
     public void onSellCompleted(PendingOrder pendingOrder) throws IOException {
         try {
             String sellOrderId = pendingOrder.getOrderId();
+            if (!isKitePendingOrder(pendingOrder)) {
+                System.err.println("🛑 Refusing to apply SELL completion with non-Kite/unknown broker metadata: "
+                        + pendingOrder.getBroker() + " route=" + pendingOrder.getExecutionRoute());
+                return;
+            }
             if(pendingOrder.isCompletionProcessed()) {
                 System.out.println("⚠️ Sell order already processed (idempotency), exiting");
                 return;
@@ -656,16 +654,6 @@ public class OrderCompletionProcessor {
 
             // ===== ANALYTICS: Record closed trade =====
             entryTypeAnalytics.recordClosedTrade(record);
-
-            // ===== UPDATE TRADE METRICS WITH EXIT INFO =====
-            tradeMetricsCollector.updateExitMetrics(
-                symbol,
-                strategy,
-                sellPrice,
-                pnl,
-                    pendingOrder.getPositionType() == HOLDING,
-                holdingDuration != null ? holdingDuration.intValue() : null
-            );
 
             String entryType = position.getEntryType() != null ? position.getEntryType().name() : null;
             broadcastService.broadcastSell(symbol, strategy, buyPrice, sellPrice, soldQty, pnl, "morning/evening checks", entryType);

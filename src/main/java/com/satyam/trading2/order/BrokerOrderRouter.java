@@ -1,7 +1,7 @@
 package com.satyam.trading2.order;
 
 import com.satyam.trading2.broker.Broker;
-import com.satyam.trading2.broker.BrokerRouter;
+import com.satyam.trading2.broker.KiteBrokerProvider;
 import com.satyam.trading2.broker.ExecutionRoute;
 import com.satyam.trading2.broker.model.BrokerOrderResponse;
 import com.satyam.trading2.broker.model.BrokerOrderStatus;
@@ -32,29 +32,35 @@ import java.util.List;
 public class BrokerOrderRouter {
 
     private final OrderServiceV2 orderServiceV2;
-    private final BrokerRouter brokerRouter;
+    private final KiteBrokerProvider kiteBrokerProvider;
     private final PendingOrderRepository pendingOrderRepository;
     private final PositionManager positionManager;
 
     /** The ExecutionRoute that owns this position (defaults to KITE). */
     public ExecutionRoute routeOf(Position position) {
-        if (position != null && position.getExecutionRoute() != null) {
-            return position.getExecutionRoute();
+        if (position == null) return null;
+        if (position.getExecutionRoute() != null) return position.getExecutionRoute();
+        String broker = position.getBroker();
+        if (broker == null || broker.trim().isEmpty()) return ExecutionRoute.KITE;
+        try {
+            return ExecutionRoute.valueOf(broker.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            // An explicit unknown broker label is not a legacy Kite row: fail closed.
+            return null;
         }
-        if (position != null && position.getBroker() != null) {
-            try {
-                return ExecutionRoute.valueOf(position.getBroker().trim().toUpperCase(java.util.Locale.ROOT));
-            } catch (IllegalArgumentException ignored) {
-                // Legacy/unknown broker labels default only when no known route can be inferred.
-            }
-        }
-        return ExecutionRoute.KITE;
     }
 
-    /** Broker name string for this position (defaults to KITE). */
+    /** Stable broker key for position-scoped locks and pending-order lookups.
+     * Unknown explicit labels are preserved as keys but are never executable.
+     */
     public String brokerOf(Position position) {
-        return position.getBroker() != null
-                ? position.getBroker().trim().toUpperCase(java.util.Locale.ROOT) : routeOf(position).name();
+        if (position == null) return null;
+        String broker = position.getBroker();
+        if (broker != null && !broker.trim().isEmpty()) {
+            return broker.trim().toUpperCase(java.util.Locale.ROOT);
+        }
+        ExecutionRoute route = routeOf(position);
+        return route != null ? route.name() : null;
     }
 
     /** True if this position is owned by Kite (uses OrderServiceV2). */
@@ -68,7 +74,7 @@ public class BrokerOrderRouter {
         if (isKite(position)) {
             orderServiceV2.cancelOrder(orderId);
         } else {
-            Broker broker = brokerRouter.getBroker(routeOf(position));
+            Broker broker = kiteBrokerProvider.getBroker(routeOf(position));
             if (broker == null) {
                 System.err.println("🛑 [BrokerOrderRouter] Cannot cancel " + orderId + ": owning broker "
                         + routeOf(position) + " is unavailable; refusing fallback to another broker.");
@@ -86,7 +92,7 @@ public class BrokerOrderRouter {
     public BrokerOrderStatus getOrderStatus(Position position, String orderId) {
         if (orderId == null) return null;
         try {
-            Broker broker = brokerRouter.getBroker(routeOf(position));
+            Broker broker = kiteBrokerProvider.getBroker(routeOf(position));
             if (broker == null) {
                 System.err.println("🛑 [BrokerOrderRouter] Cannot verify " + orderId + ": owning broker "
                         + routeOf(position) + " is unavailable.");
@@ -320,7 +326,7 @@ public class BrokerOrderRouter {
 
     private Integer getFilledQuantity(Position position, String orderId) {
         try {
-            Broker broker = brokerRouter.getBroker(routeOf(position));
+            Broker broker = kiteBrokerProvider.getBroker(routeOf(position));
             if (broker == null) {
                 System.err.println("🛑 [BrokerOrderRouter] Cannot verify fills for " + orderId
                         + ": owning broker " + routeOf(position) + " is unavailable.");
@@ -375,7 +381,7 @@ public class BrokerOrderRouter {
         }
         // Never guess a non-Kite route from a missing persisted execution route.
         if (route == null) return false;
-        Broker broker = brokerRouter.getBroker(route);
+        Broker broker = kiteBrokerProvider.getBroker(route);
         if (broker == null) return false;
         broker.cancelOrder(orderId);
         return true;
@@ -385,7 +391,7 @@ public class BrokerOrderRouter {
     public boolean supportsSellStopLossLimit(Position position) {
         // This trailing protection is intentionally enabled for Kite only.
         if (position == null || !isKite(position)) return false;
-        Broker broker = brokerRouter.getBroker(ExecutionRoute.KITE);
+        Broker broker = kiteBrokerProvider.getBroker(ExecutionRoute.KITE);
         return broker != null && broker.supportsSellStopLossLimit();
     }
 
@@ -412,7 +418,7 @@ public class BrokerOrderRouter {
                         + ": broker-confirmed inventory/reservations do not authorize quantity " + qty);
                 return null;
             }
-            Broker broker = brokerRouter.getBroker(routeOf(position));
+            Broker broker = kiteBrokerProvider.getBroker(routeOf(position));
             if (broker == null) return null;
             if (!broker.supportsSellStopLossLimit()) {
                 System.err.println("[BrokerOrderRouter] " + routeOf(position)
@@ -524,7 +530,7 @@ public class BrokerOrderRouter {
             return false;
         }
         String brokerName = "KITE";
-        Broker broker = brokerRouter.getBroker(ExecutionRoute.KITE);
+        Broker broker = kiteBrokerProvider.getBroker(ExecutionRoute.KITE);
         if (broker == null) return false;
 
         boolean holding = requestedPosition.getPositionType() == Position.PositionType.HOLDING;
@@ -711,7 +717,7 @@ public class BrokerOrderRouter {
     private String placeLimitSellViaBroker(Position position, String symbol, double price, int qty,
                                            boolean isHolding, String strategy) {
         ExecutionRoute route = routeOf(position);
-        Broker broker = brokerRouter.getBroker(route);
+        Broker broker = kiteBrokerProvider.getBroker(route);
         if (broker == null) {
             System.err.println("🛑 [BrokerOrderRouter] Refusing SELL for " + symbol
                     + ": owning broker " + route + " is unavailable; no fallback order will be placed.");

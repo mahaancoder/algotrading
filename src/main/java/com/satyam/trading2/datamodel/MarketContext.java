@@ -1,6 +1,5 @@
 package com.satyam.trading2.datamodel;
 
-import com.satyam.trading2.service.TickWindow;
 import lombok.Builder;
 import lombok.Data;
 
@@ -11,17 +10,12 @@ public class MarketContext {
     public String toString() {
         return "MarketContext{" +
                 "symbol='" + symbol + '\'' +
-                ", atr=" + atr +
-                ", candle=" + candle +
                 ", currentTime=" + currentTime +
                 '}';
     }
 
     private final String symbol;
-    private final double atr;           // ATR (14-period) — volatility measure
-    private Candle candle;
     private double previousClose;
-    private TickWindow tickWindow;
 
     // ---- Market Time ----
     private final java.time.LocalTime currentTime;

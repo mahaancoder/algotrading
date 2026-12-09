@@ -1,11 +1,7 @@
 package com.satyam.trading2.scheduler;
 
-import com.satyam.trading2.broker.Broker;
-import com.satyam.trading2.broker.BrokerRouter;
-import com.satyam.trading2.broker.ExecutionRoute;
 import com.satyam.trading2.datamodel.PendingOrder;
 import com.satyam.trading2.datamodel.Position;
-import com.satyam.trading2.datamodel.TradeSide;
 import com.satyam.trading2.domain.service.OrderExecutor;
 import com.satyam.trading2.domain.service.PositionManager;
 import com.satyam.trading2.order.BrokerOrderRouter;
@@ -19,9 +15,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
-import java.util.Map;
-import java.util.HashSet;
-import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -35,7 +28,6 @@ public class HoldingsTargetSetScheduler {
     private final DipAccumulatorService dipAccumulatorService;
     private final com.satyam.trading2.service.KillSwitchService killSwitchService;
     private final BrokerOrderRouter brokerOrderRouter;
-    private final BrokerRouter brokerRouter;
 
 
     /**
@@ -58,9 +50,7 @@ public class HoldingsTargetSetScheduler {
             return;
         }
 
-        // Fetch fresh holdings from the KITE broker API (Kite is the only holdings
-        // source; Shoonya/INDstocks holdings are tracked in PositionManager and are
-        // handled in the non-KITE loop below).
+        // Fetch fresh Kite holdings; this is the only supported broker holdings source.
         List<Position> brokerHoldings = orderServiceV2.getHoldings();
         if (brokerHoldings == null) {
             System.err.println("🛑 [HoldingsTargetSetScheduler] Kite holdings snapshot unavailable/incomplete; skipping the entire 9:05 target pass.");
@@ -100,63 +90,11 @@ public class HoldingsTargetSetScheduler {
 
             // Place target order with specified multiplier
             placeTargetForHolding(holding, targetMultiplier);
-
         }
-
-        // ===== Non-KITE holdings (Shoonya/INDstocks) =====
-        // Kite getHoldings() only returns Kite holdings, so process broker holdings
-        // tracked in PositionManager separately, routing targets to their owning broker.
-        //
-        // This scheduler runs at 9:05 AM, but the periodic reconciliation that loads
-        // Shoonya/INDstocks holdings into PositionManager is gated to 9:20 AM+. Pull a
-        // fresh sync from each non-KITE broker here so their holdings exist before we
-        // look them up — otherwise getAllHoldings() has no non-KITE rows yet and their
-        // targets are silently skipped.
-        Set<ExecutionRoute> refreshedBrokers = refreshNonKiteHoldings();
-
-        for (Position holding : positionManager.getAllHoldings()) {
-            if (brokerOrderRouter.isKite(holding)) {
-                continue; // KITE holdings already handled from the broker API above
-            }
-            ExecutionRoute route = holding.getExecutionRoute();
-            if (route == null || !refreshedBrokers.contains(route)) {
-                System.err.println("🛑 [HoldingsTargetSetScheduler] Skipping " + holding.getSymbol()
-                        + " — owning broker holdings snapshot was not confirmed for " + route);
-                continue;
-            }
-            placeTargetForHolding(holding, targetMultiplier);
-        }
-
     }
 
     /**
-     * Reconcile each non-KITE broker so its holdings/positions are loaded into
-     * PositionManager before we place targets. Safe to call independently of the
-     * periodic reconciliation cycle; each broker skips itself if not authenticated.
-     */
-    private Set<ExecutionRoute> refreshNonKiteHoldings() {
-        Set<ExecutionRoute> refreshed = new HashSet<>();
-        for (Broker broker : brokerRouter.getAllBrokers()) {
-            if (broker.getRoute() == ExecutionRoute.KITE) continue;
-            try {
-                if (broker.refreshHoldingsForTargetScheduler()) {
-                    refreshed.add(broker.getRoute());
-                } else {
-                    System.err.println("🛑 [HoldingsTargetSetScheduler] " + broker.getBrokerName()
-                            + " holdings snapshot not confirmed; skipping its target pass.");
-                }
-            } catch (Exception e) {
-                System.err.println("🛑 [HoldingsTargetSetScheduler] Failed to refresh holdings for "
-                        + broker.getBrokerName() + ": " + e.getMessage());
-            }
-        }
-        return refreshed;
-    }
-
-    /**
-     * Find existing holding in position manager by symbol at the given broker.
-     * The same symbol can be held at multiple brokers as independent rows, so a
-     * broker-aware lookup is required to avoid merging into another broker's holding.
+     * Find the Kite holding in PositionManager by symbol and broker identity.
      */
     private Position findExistingHolding(String symbol, String broker) {
         return positionManager.findHoldingBySymbolAndBroker(symbol, broker);
@@ -187,8 +125,7 @@ public class HoldingsTargetSetScheduler {
                 return;
             }
             Thread.sleep(100);
-            // Route the target sell to the broker that owns this holding. KITE keeps
-            // updateTargetOrder (dedup); non-KITE places a fresh LIMIT SELL at that broker.
+            // All holdings are Kite-owned; the Kite order router preserves target deduplication.
             String orderId = brokerOrderRouter.placeTargetSell(
                     holding,
                     holding.getSymbol(),
@@ -201,8 +138,7 @@ public class HoldingsTargetSetScheduler {
 
             // ✅ FIX: Add target order to PendingOrderRepository so webhooks can be processed
             if (orderId != null) {
-                // Broker-tagged PendingOrder so the fill event is matched to the
-                // owning broker (KITE/SHOONYA/INDSTOCKS)
+                // Persist the Kite broker order so its fill event is matched safely.
                 PendingOrder po = brokerOrderRouter.createSellPending(
                         holding,
                         orderId,

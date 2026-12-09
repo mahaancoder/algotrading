@@ -42,12 +42,6 @@ public class DashboardController {
     private ProductToggleService productToggleService;
 
     @Autowired
-    private BrokerToggleService brokerToggleService;
-
-    @Autowired
-    private DefaultBrokerService defaultBrokerService;
-
-    @Autowired
     private CashFlowModeService cashFlowModeService;
 
     @Autowired
@@ -318,53 +312,6 @@ public class DashboardController {
     }
 
     // ═══════════════════════════════════════════════════════════════════════
-    //  BROKER TOGGLE API (enable/disable trading per broker)
-    // ═══════════════════════════════════════════════════════════════════════
-
-    @PostMapping("/api/broker/toggle")
-    @ResponseBody
-    public ResponseEntity<Map<String, Object>> toggleBroker(@RequestParam String broker) {
-        com.satyam.trading2.broker.ExecutionRoute route;
-        try {
-            route = com.satyam.trading2.broker.ExecutionRoute.valueOf(broker.toUpperCase());
-        } catch (IllegalArgumentException e) {
-            Map<String, Object> err = new HashMap<>();
-            err.put("success", false);
-            err.put("message", "Unknown broker: " + broker);
-            return ResponseEntity.badRequest().body(err);
-        }
-        boolean newState = brokerToggleService.toggle(route);
-        broadcastService.broadcastBrokerToggle(route.name(), newState);
-        Map<String, Object> response = new HashMap<>();
-        response.put("broker", route.name());
-        response.put("enabled", newState);
-        response.put("message", newState
-                ? route + " trading ENABLED"
-                : route + " trading DISABLED — new buys will fall back to KITE");
-        return ResponseEntity.ok(response);
-    }
-
-    @GetMapping("/api/broker/status")
-    @ResponseBody
-    public ResponseEntity<Map<String, Object>> getBrokerStatus() {
-        Map<String, Object> response = new HashMap<>();
-        response.put("brokers", brokerToggleService.getAllStates());
-        return ResponseEntity.ok(response);
-    }
-
-    // ═══════════════════════════════════════════════════════════════════════
-    //  DEFAULT BROKER API (fallback route when no group filter matches)
-    // ═══════════════════════════════════════════════════════════════════════
-
-    @GetMapping("/api/broker/default")
-    @ResponseBody
-    public ResponseEntity<Map<String, Object>> getDefaultBroker() {
-        Map<String, Object> response = new HashMap<>();
-        response.put("broker", defaultBrokerService.getDefaultRoute().name());
-        return ResponseEntity.ok(response);
-    }
-
-    // ═══════════════════════════════════════════════════════════════════════
     //  CASH-FLOW MODE API (HIGH / MEDIUM / LOW budget regime)
     // ═══════════════════════════════════════════════════════════════════════
 
@@ -395,63 +342,6 @@ public class DashboardController {
         response.put("message", "Cash-flow mode set to " + applied.name());
         return ResponseEntity.ok(response);
     }
-
-    @PostMapping("/api/broker/default")
-    @ResponseBody
-    public ResponseEntity<Map<String, Object>> setDefaultBroker(@RequestParam String broker) {
-        com.satyam.trading2.broker.ExecutionRoute route;
-        try {
-            route = defaultBrokerService.setDefaultRoute(broker);
-        } catch (IllegalArgumentException e) {
-            Map<String, Object> err = new HashMap<>();
-            err.put("success", false);
-            err.put("message", "Unknown broker: " + broker);
-            return ResponseEntity.badRequest().body(err);
-        }
-        broadcastService.broadcastDefaultBroker(route.name());
-        Map<String, Object> response = new HashMap<>();
-        response.put("success", true);
-        response.put("broker", route.name());
-        response.put("message", "Default broker set to " + route.name());
-        return ResponseEntity.ok(response);
-    }
-
-    /**
-     * Diagnostic endpoint: Get opening range statistics
-     * Shows how many stocks have opening range data calculated
-     */
-    @GetMapping("/api/diagnostic/opening-range")
-    @ResponseBody
-    public ResponseEntity<Map<String, Object>> getOpeningRangeStats() {
-        Map<String, Object> stats = new HashMap<>();
-
-        int totalStocks = com.satyam.trading2.datamodel.Nifty500Stocks.instrumentTokenMap.size();
-        int withOpeningRange = MarketContextBuilder.openingRangeMap.size();
-
-        stats.put("totalStocks", totalStocks);
-        stats.put("withOpeningRange", withOpeningRange);
-        stats.put("missingOpeningRange", totalStocks - withOpeningRange);
-        stats.put("coveragePercent", totalStocks > 0 ?
-                  String.format("%.1f%%", (withOpeningRange * 100.0 / totalStocks)) : "0%");
-
-        // Sample of stocks WITH opening range (first 10)
-        List<String> samplesWithData = MarketContextBuilder.openingRangeMap.keySet()
-                .stream()
-                .limit(10)
-                .collect(java.util.stream.Collectors.toList());
-        stats.put("sampleStocksWithData", samplesWithData);
-
-        // Sample of stocks WITHOUT opening range (first 10)
-        List<String> samplesWithoutData = com.satyam.trading2.datamodel.Nifty500Stocks.instrumentTokenMap.keySet()
-                .stream()
-                .filter(symbol -> !MarketContextBuilder.openingRangeMap.containsKey(symbol))
-                .limit(10)
-                .collect(java.util.stream.Collectors.toList());
-        stats.put("sampleStocksWithoutData", samplesWithoutData);
-
-        return ResponseEntity.ok(stats);
-    }
-
 
     @PostMapping("/api/historical-data/download")
     @ResponseBody
