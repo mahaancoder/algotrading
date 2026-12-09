@@ -1,6 +1,5 @@
 package com.satyam.trading2.datamodel;
 
-import com.satyam.trading2.service.TickWindow;
 import lombok.Builder;
 import lombok.Data;
 
@@ -21,7 +20,6 @@ public class MarketContext {
     private final double atr;           // ATR (14-period) — volatility measure
     private Candle candle;
     private double previousClose;
-    private TickWindow tickWindow;
 
     // ---- Market Time ----
     private final java.time.LocalTime currentTime;
