@@ -86,7 +86,7 @@ public class BrokerOrderRouter {
     public BrokerOrderStatus getOrderStatus(Position position, String orderId) {
         if (orderId == null) return null;
         try {
-            Broker broker = brokerRouter.getBroker(routeOf(position));
+            Broker broker = kiteBrokerProvider.getBroker(routeOf(position));
             if (broker == null) {
                 System.err.println("🛑 [BrokerOrderRouter] Cannot verify " + orderId + ": owning broker "
                         + routeOf(position) + " is unavailable.");
@@ -320,7 +320,7 @@ public class BrokerOrderRouter {
 
     private Integer getFilledQuantity(Position position, String orderId) {
         try {
-            Broker broker = brokerRouter.getBroker(routeOf(position));
+            Broker broker = kiteBrokerProvider.getBroker(routeOf(position));
             if (broker == null) {
                 System.err.println("🛑 [BrokerOrderRouter] Cannot verify fills for " + orderId
                         + ": owning broker " + routeOf(position) + " is unavailable.");
@@ -375,7 +375,7 @@ public class BrokerOrderRouter {
         }
         // Never guess a non-Kite route from a missing persisted execution route.
         if (route == null) return false;
-        Broker broker = brokerRouter.getBroker(route);
+        Broker broker = kiteBrokerProvider.getBroker(route);
         if (broker == null) return false;
         broker.cancelOrder(orderId);
         return true;
@@ -385,7 +385,7 @@ public class BrokerOrderRouter {
     public boolean supportsSellStopLossLimit(Position position) {
         // This trailing protection is intentionally enabled for Kite only.
         if (position == null || !isKite(position)) return false;
-        Broker broker = brokerRouter.getBroker(ExecutionRoute.KITE);
+        Broker broker = kiteBrokerProvider.getBroker(ExecutionRoute.KITE);
         return broker != null && broker.supportsSellStopLossLimit();
     }
 
@@ -412,7 +412,7 @@ public class BrokerOrderRouter {
                         + ": broker-confirmed inventory/reservations do not authorize quantity " + qty);
                 return null;
             }
-            Broker broker = brokerRouter.getBroker(routeOf(position));
+            Broker broker = kiteBrokerProvider.getBroker(routeOf(position));
             if (broker == null) return null;
             if (!broker.supportsSellStopLossLimit()) {
                 System.err.println("[BrokerOrderRouter] " + routeOf(position)
@@ -524,7 +524,7 @@ public class BrokerOrderRouter {
             return false;
         }
         String brokerName = "KITE";
-        Broker broker = brokerRouter.getBroker(ExecutionRoute.KITE);
+        Broker broker = kiteBrokerProvider.getBroker(ExecutionRoute.KITE);
         if (broker == null) return false;
 
         boolean holding = requestedPosition.getPositionType() == Position.PositionType.HOLDING;
@@ -711,7 +711,7 @@ public class BrokerOrderRouter {
     private String placeLimitSellViaBroker(Position position, String symbol, double price, int qty,
                                            boolean isHolding, String strategy) {
         ExecutionRoute route = routeOf(position);
-        Broker broker = brokerRouter.getBroker(route);
+        Broker broker = kiteBrokerProvider.getBroker(route);
         if (broker == null) {
             System.err.println("🛑 [BrokerOrderRouter] Refusing SELL for " + symbol
                     + ": owning broker " + route + " is unavailable; no fallback order will be placed.");
