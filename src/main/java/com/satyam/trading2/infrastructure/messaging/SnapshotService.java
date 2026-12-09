@@ -118,8 +118,6 @@ public class SnapshotService {
         // 4. SEND TODAY'S P&L
         sendTodaysPnLBatch(session);
 
-        // 5. SEND STRATEGY P&Ls (batch)
-        sendStrategyPnLsBatch(session);
 
         // 5b. SEND BROKER P&Ls (batch)
         sendBrokerPnLsBatch(session);
@@ -225,30 +223,6 @@ public class SnapshotService {
     }
 
     /**
-     * ⚡ Send strategy P&Ls as batch (one message with JSON array)
-     */
-    private void sendStrategyPnLsBatch(WebSocketSession session) throws Exception {
-        Map<String, Double> strategyPnLs = pnlCalculator.getAllStrategyPnLs();
-        if (strategyPnLs.isEmpty()) return;
-
-        StringBuilder jsonArray = new StringBuilder("[");
-        boolean first = true;
-
-        for (Map.Entry<String, Double> e : strategyPnLs.entrySet()) {
-            if (!first) jsonArray.append(",");
-            first = false;
-            jsonArray.append("{\"type\":\"STRATEGY_PNL\",\"strategy\":\"")
-                .append(e.getKey())
-                .append("\",\"pnl\":").append(String.format("%.2f", e.getValue()))
-                .append("}");
-        }
-        jsonArray.append("]");
-
-        session.sendMessage(new TextMessage(jsonArray.toString()));
-        log.debug("📤 Sent {} strategy P&Ls", strategyPnLs.size());
-    }
-
-    /**
      * ⚡ Send broker P&Ls as batch (per-broker realized P&L breakdown)
      */
     private void sendBrokerPnLsBatch(WebSocketSession session) throws Exception {
@@ -257,8 +231,8 @@ public class SnapshotService {
         StringBuilder jsonArray = new StringBuilder("[");
         boolean first = true;
 
-        // Always include all three brokers even if P&L is 0
-        String[] brokers = {"KITE", "INDSTOCKS", "SHOONYA"};
+        // This dashboard reports Kite P&L only.
+        String[] brokers = {"KITE"};
         for (String broker : brokers) {
             if (!first) jsonArray.append(",");
             first = false;
@@ -379,13 +353,13 @@ public class SnapshotService {
             if (!p.isOpen()) continue;
             double capital = p.getAveragePrice() * p.getTotalQuantity();
             String b = (p.getBroker() != null) ? p.getBroker() : "KITE";
-            intradayByBroker.merge(b, capital, Double::sum);
+            if ("KITE".equalsIgnoreCase(b)) intradayByBroker.merge("KITE", capital, Double::sum);
         }
         for (Position p : positionManager.getAllHoldings()) {
             if (!p.isOpen()) continue;
             double capital = p.getAveragePrice() * p.getTotalQuantity();
             String b = (p.getBroker() != null) ? p.getBroker() : "KITE";
-            holdingsByBroker.merge(b, capital, Double::sum);
+            if ("KITE".equalsIgnoreCase(b)) holdingsByBroker.merge("KITE", capital, Double::sum);
         }
 
         StringBuilder sb = new StringBuilder("{\"type\":\"BROKER_FUNDS\",\"brokers\":[");
