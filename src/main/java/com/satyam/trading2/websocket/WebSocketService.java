@@ -3,7 +3,6 @@ package com.satyam.trading2.websocket;
 import com.satyam.trading2.application.dto.PositionDto;
 import com.satyam.trading2.datamodel.*;
 import com.satyam.trading2.helpers.LatestPriceHelper;
-import com.satyam.trading2.infrastructure.messaging.BroadcastService;
 import com.satyam.trading2.service.*;
 import com.satyam.trading2.strategy.StrategyEngine;
 import lombok.RequiredArgsConstructor;
@@ -46,7 +45,6 @@ public class WebSocketService {
     private final StrategyEngine strategyEngine;
     private final ExecutionEngine executionEngine;
     private final com.satyam.trading2.execution.OrderExecutionService orderExecutionService;
-    private final BroadcastService broadcastService;
     private final TradeMetricsCollector tradeMetricsCollector;
     private final com.satyam.trading2.domain.service.PositionManager positionManager;
     private final KillSwitchService killSwitchService;
@@ -93,7 +91,7 @@ public class WebSocketService {
             Set<Object> outOfOrderTicks = Collections.newSetFromMap(new IdentityHashMap<>());
 
             // Highest priority: process every delivered tick for open positions
-            // before any candle, dashboard, ATR or strategy work.
+            // before any non-protective work.
             for (var tick : ticks) {
                 Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
                 if (instrument == null || instrument.getTradingSymbol() == null) continue;
@@ -261,7 +259,6 @@ public class WebSocketService {
     private void updatePriceEverywhere(String symbol, double price) {
         StockSelectionService.updateLtp(symbol, price);
         TickWindow.addTickWindow(symbol, price);
-        broadcastService.DoBroadcashOnEachTickReceiving(symbol, price);
     }
 
     /**
