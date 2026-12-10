@@ -20,6 +20,7 @@ public class OrderLifecycleManager {
     private final RiskManager riskManager;
     private final DipAccumulatorService dipAccumulatorService;
     private final com.satyam.trading2.service.MomentumTradingStateService momentumTradingStateService;
+    private final com.satyam.trading2.service.DailyTradeCapacityController dailyTradeCapacityController;
 
     public void handle(BrokerWebhookEvent event) throws IOException {
 //        System.out.println("orderliefcycle called : "+ event.getSymbol() + "  " + event.getSide() );
@@ -167,6 +168,7 @@ public class OrderLifecycleManager {
             }
 
             if (side == TradeSide.BUY) {
+                dailyTradeCapacityController.onBuyTerminal(pendingOrder);
                 try { momentumTradingStateService.onBuyTerminal(pendingOrder, event.getFilledQuantity()); }
                 catch (RuntimeException stateError) { System.err.println("[MomentumState] Terminal-state persistence failed: " + stateError.getMessage()); }
                 double reservedCapital = pendingOrder.getAvgPrice() * pendingOrder.getRequestQty();
@@ -210,6 +212,7 @@ public class OrderLifecycleManager {
             }
 
             if (side == TradeSide.BUY) {
+                dailyTradeCapacityController.onBuyTerminal(pendingOrder);
                 try { momentumTradingStateService.onBuyTerminal(pendingOrder, event.getFilledQuantity()); }
                 catch (RuntimeException stateError) { System.err.println("[MomentumState] Terminal-state persistence failed: " + stateError.getMessage()); }
                 double reservedCapital = pendingOrder.getAvgPrice() * pendingOrder.getRequestQty();
