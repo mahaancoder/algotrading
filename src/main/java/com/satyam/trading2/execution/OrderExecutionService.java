@@ -347,9 +347,8 @@ public class OrderExecutionService {
 
     private void recordBuyRejection(TradeSignal signal, String executionId, String symbol,
                                     String reason, double actualCapital) {
-        log.info("[BUY-EXEC-OBS] PREFLIGHT_OR_EXECUTION_REJECTED executionId={} symbol={} reason={} capital={} elapsedSinceSignalMs={}",
-                executionId, symbol, reason, actualCapital,
-                System.currentTimeMillis() - (signal.getTimestamp() > 0 ? signal.getTimestamp() : System.currentTimeMillis()));
+        log.info("[BUY-EXEC-OBS] PREFLIGHT_OR_EXECUTION_REJECTED executionId={} symbol={} reason={} capital={} thread={}",
+                executionId, symbol, reason, actualCapital, Thread.currentThread().getName());
         signalAnalyticsService.recordSignal(signal, false, reason, actualCapital);
     }
 
