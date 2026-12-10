@@ -285,7 +285,7 @@ public class MomentumTrailingExitService {
         if (!queuedManagementKeys.add(key)) {
             if (urgent) dirtyManagementKeys.add(key);
             log.info("[TRAILING-OBS] MANAGEMENT_COALESCED symbol={} urgent={} dirty={} activeWorkers={} queuedTasks={}",
-                    position.getSymbol(), urgent, urgent, executor.getActiveCount(), executor.getQueue().size());
+                    position.getSymbol(), urgent, dirtyManagementKeys.contains(key), executor.getActiveCount(), executor.getQueue().size());
             return;
         }
         try {
@@ -364,14 +364,16 @@ public class MomentumTrailingExitService {
                 }
                 LocalTime now = LocalTime.now(ZONE);
                 LocalTime eodCutoff = parseTime(eodCutoffText, LocalTime.of(15, 0));
-                // Serialize all paths for this position, while allowing independent
-                // symbols to progress on separate worker threads.
-                manageOne(position, now, eodCutoff);
-            } catch (Exception e) {
-                outcome = "FAILED";
-                log.error("[MomentumTrailing] {} failed closed: {}", position.getSymbol(), e.getMessage(), e);
-                alert(position, "TRAILING_MANAGER_ERROR",
-                        "Exit manager failed; no replacement SELL was assumed. " + e.getMessage());
+                try {
+                    // Serialize all paths for this position, while allowing independent
+                    // symbols to progress on separate worker threads.
+                    manageOne(position, now, eodCutoff);
+                } catch (Exception e) {
+                    outcome = "FAILED";
+                    log.error("[MomentumTrailing] {} failed closed: {}", position.getSymbol(), e.getMessage(), e);
+                    alert(position, "TRAILING_MANAGER_ERROR",
+                            "Exit manager failed; no replacement SELL was assumed. " + e.getMessage());
+                }
             } finally {
                 log.info("[TRAILING-OBS] POSITION_MANAGEMENT_COMPLETED symbol={} outcome={} lockHoldMs={} thread={}",
                         position.getSymbol(), outcome, System.currentTimeMillis() - lockAcquiredAt,
