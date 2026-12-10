@@ -3,6 +3,7 @@ package com.satyam.trading2.service;
 import com.satyam.trading2.datamodel.StockChange;
 import com.satyam.trading2.risk.Exits;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -12,7 +13,9 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class StockSelectionService {
@@ -21,6 +24,7 @@ public class StockSelectionService {
     private final MomentumTradingStateService stateService;
     private final Map<String, Double> prevCloseMap = new ConcurrentHashMap<>();
     private static final Map<String, Double> ltpMap = new ConcurrentHashMap<>();
+    private static final AtomicLong FIRST_LIVE_PRICE_EPOCH_MS = new AtomicLong(0L);
 
     // Immutable snapshots are replaced atomically after each calculation.
     private volatile Set<String> selectedGainers = Collections.emptySet();
@@ -194,7 +198,16 @@ public class StockSelectionService {
     public static void updateLtp(String symbol, double ltp) {
         if (symbol != null && Double.isFinite(ltp) && ltp > 0) {
             ltpMap.put(symbol, ltp);
+            long now = System.currentTimeMillis();
+            if (FIRST_LIVE_PRICE_EPOCH_MS.compareAndSet(0L, now)) {
+                log.info("[BUY-OBS] FIRST_VALID_LIVE_PRICE symbol={} ltp={} epochMs={} thread={}",
+                        symbol, ltp, now, Thread.currentThread().getName());
+            }
         }
+    }
+
+    public static long getFirstLivePriceEpochMs() {
+        return FIRST_LIVE_PRICE_EPOCH_MS.get();
     }
 
     public double getLatestPrice(String symbol) {
