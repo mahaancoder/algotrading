@@ -140,13 +140,13 @@ public class OrderExecutionService {
 
         // ===== GATE 1: KILL SWITCH =====
         if (killSwitchService.isActive()) {
-            signalAnalyticsService.recordSignal(signal, false, "Kill switch active - all trading stopped", actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "Kill switch active - all trading stopped", actualCapital);
             return null;
         }
 
         // ===== GATE 2: TRADING HOURS =====
         if (!isBuyAllowed()) {
-            signalAnalyticsService.recordSignal(signal, false, "Outside buy hours (9:15 AM - 3:00 PM)", actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "Outside buy hours (9:15 AM - 3:00 PM)", actualCapital);
             return null;
         }
 
@@ -154,7 +154,7 @@ public class OrderExecutionService {
         if (Exits.isExitedToday(symbol, positionStrategy)) {
             // Re-entry allowed only when new buy price is lower than earlier buy price
             if (!Exits.isReEntryAllowed(symbol, positionStrategy, entry)) {
-                signalAnalyticsService.recordSignal(signal, false, "Symbol+Strategy exited today - re-entry price not lower", actualCapital);
+                recordBuyRejection(signal, executionId, symbol, "Symbol+Strategy exited today - re-entry price not lower", actualCapital);
                 return null;
             }
         }
@@ -164,12 +164,11 @@ public class OrderExecutionService {
         // non-Kite position blocks a new BUY rather than splitting inventory.
         Position existingPosition = findExistingKitePosition(symbol, positionStrategy);
         if (hasExistingNonKitePosition(symbol, positionStrategy)) {
-            signalAnalyticsService.recordSignal(signal, false,
-                    "Existing position belongs to a non-Kite broker; refusing to split or reroute inventory", actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "Existing position belongs to a non-Kite broker; refusing to split or reroute inventory", actualCapital);
             return null;
         }
         if (!isAccumulationAllowed(existingPosition, entry)) {
-            signalAnalyticsService.recordSignal(signal, false, "Accumulation not allowed (price condition)", actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "Accumulation not allowed (price condition)", actualCapital);
             return null;
         }
 
@@ -181,17 +180,17 @@ public class OrderExecutionService {
 
         // ===== STEP 1.5: Circuit Limit Check =====
         if (!com.satyam.trading2.helpers.CircuitLimitChecker.isTargetPriceWithinCircuitLimits(symbol, entry, isHolding)) {
-            signalAnalyticsService.recordSignal(signal, false, "Circuit limit breach - target would hit upper circuit", actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "Circuit limit breach - target would hit upper circuit", actualCapital);
             return null;
         }
 
         // ===== STEP 1.6: Product Toggle Check =====
         if (isHolding && !productToggleService.isCncEnabled()) {
-            signalAnalyticsService.recordSignal(signal, false, "CNC buy orders disabled - toggle to enable", actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "CNC buy orders disabled - toggle to enable", actualCapital);
             return null;
         }
         if (!isHolding && !productToggleService.isMisEnabled()) {
-            signalAnalyticsService.recordSignal(signal, false, "MIS buy orders disabled - toggle to enable", actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "MIS buy orders disabled - toggle to enable", actualCapital);
             return null;
         }
 
@@ -201,8 +200,7 @@ public class OrderExecutionService {
         ExecutionRoute route = ExecutionRoute.KITE;
         Broker broker = kiteBrokerProvider.getBroker();
         if (broker == null) {
-            signalAnalyticsService.recordSignal(signal, false,
-                    "Kite broker adapter is unavailable", actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "Kite broker adapter is unavailable", actualCapital);
             return null;
         }
         String brokerName = "KITE";
@@ -215,8 +213,7 @@ public class OrderExecutionService {
                         && symbol.equalsIgnoreCase(order.getSymbol())
                         && brokerName.equalsIgnoreCase(order.getBroker() != null ? order.getBroker() : "KITE"));
         if (pendingBuyExists) {
-            signalAnalyticsService.recordSignal(signal, false,
-                    "Pending BUY already exists for this broker and symbol", actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "Pending BUY already exists for this broker and symbol", actualCapital);
             return null;
         }
 
@@ -225,7 +222,7 @@ public class OrderExecutionService {
         // ===== STEP 2.5: RISK CHECK (broker-aware — checks per-broker + global capital) =====
         RiskManager.RiskCheckResult riskCheck = riskManager.checkSignalSafety(symbol, strategy, actualCapital, entry, state, isHolding, brokerName);
         if (!riskCheck.isSafe()) {
-            signalAnalyticsService.recordSignal(signal, false, riskCheck.getRejectionReason(), actualCapital);
+            recordBuyRejection(signal, executionId, symbol, riskCheck.getRejectionReason(), actualCapital);
             // TERMINAL rejection: skip this symbol for the rest of the day so the
             // tick path stops re-evaluating it (avoids repeated log spam).
             if (riskCheck.isTerminal()) {
@@ -238,7 +235,7 @@ public class OrderExecutionService {
 
         // ===== STEP 2.6: RESERVE CAPITAL (strategy level — broker-aware) =====
         if (!riskManager.reserveCapital(strategy, actualCapital, brokerName)) {
-            signalAnalyticsService.recordSignal(signal, false, "Insufficient " + brokerName + " broker capital - budget exceeded", actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "Insufficient " + brokerName + " broker capital - budget exceeded", actualCapital);
             System.out.println("less funds1");
             return null;
         }
@@ -246,7 +243,7 @@ public class OrderExecutionService {
         // ===== STEP 2.7: RESERVE CAPITAL (symbol level) =====
         if (!riskManager.reserveCapitalForSymbol(symbol, actualCapital)) {
             riskManager.releaseCapital(strategy, actualCapital, brokerName);
-            signalAnalyticsService.recordSignal(signal, false, "Symbol capital limit - exceeds 50K per symbol", actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "Symbol capital limit - exceeds 50K per symbol", actualCapital);
             System.out.println("less funds2");
             return null;
         }
@@ -292,7 +289,7 @@ public class OrderExecutionService {
                 log.warn("[BUY-EXEC-OBS] BROKER_ORDER_REJECTED executionId={} strategy={} symbol={} broker={} reason={} totalSinceExecutionMs={}",
                         executionId, strategy, symbol, brokerName, reason,
                         System.currentTimeMillis() - executionStartEpochMs);
-                signalAnalyticsService.recordSignal(signal, false, "Order placement failed - " + reason, actualCapital);
+                recordBuyRejection(signal, executionId, symbol, "Order placement failed - " + reason, actualCapital);
                 return null;
             }
 
@@ -343,9 +340,17 @@ public class OrderExecutionService {
                     e.getMessage(), e);
             riskManager.releaseCapital(strategy, actualCapital, brokerName);
             riskManager.releaseCapitalForSymbol(symbol, actualCapital);
-            signalAnalyticsService.recordSignal(signal, false, "Exception during order placement: " + e.getMessage(), actualCapital);
+            recordBuyRejection(signal, executionId, symbol, "Exception during order placement: " + e.getMessage(), actualCapital);
             throw e;
         }
+    }
+
+    private void recordBuyRejection(TradeSignal signal, String executionId, String symbol,
+                                    String reason, double actualCapital) {
+        log.info("[BUY-EXEC-OBS] PREFLIGHT_OR_EXECUTION_REJECTED executionId={} symbol={} reason={} capital={} elapsedSinceSignalMs={}",
+                executionId, symbol, reason, actualCapital,
+                System.currentTimeMillis() - (signal.getTimestamp() > 0 ? signal.getTimestamp() : System.currentTimeMillis()));
+        signalAnalyticsService.recordSignal(signal, false, reason, actualCapital);
     }
 
     /**
