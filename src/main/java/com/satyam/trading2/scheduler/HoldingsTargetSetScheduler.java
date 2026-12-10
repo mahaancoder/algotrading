@@ -99,6 +99,60 @@ public class HoldingsTargetSetScheduler {
     }
 
     /**
+     * Retry non-KITE holdings whose morning target was missed because the
+     * first broker reconciliation was late or temporarily incomplete.
+     * Every retry refreshes the owning broker and requires its fresh sellable
+     * inventory to exactly match the local holding before attempting a SELL.
+     */
+    @Scheduled(fixedDelay = 30000)
+    public void retryMissingNonKiteHoldingTargets() {
+        java.time.LocalTime now = java.time.LocalTime.now();
+        if (now.isBefore(java.time.LocalTime.of(9, 5))
+                || !now.isBefore(java.time.LocalTime.of(9, 20))
+                || killSwitchService.isActive()) {
+            return;
+        }
+
+        for (Broker broker : brokerRouter.getAllBrokers()) {
+            if (broker.getRoute() == ExecutionRoute.KITE) {
+                continue;
+            }
+            try {
+                // Reconcile before examining local positions; never interpret a
+                // failed broker response as an empty holdings snapshot.
+                broker.reconcileOrders();
+
+                for (Position holding : positionManager.getAllHoldings()) {
+                    if (holding == null || !broker.getBrokerName().equalsIgnoreCase(
+                            holding.getBroker() != null ? holding.getBroker() : "KITE")) {
+                        continue;
+                    }
+                    if (holding.getTotalQuantity() <= 0 || !holding.isOpen()
+                            || holding.isExitProcessed()
+                            || holding.getTargetOrderId() != null
+                            || holding.getSecondaryTargetOrderId() != null) {
+                        continue;
+                    }
+
+                    Integer brokerSellable = broker.getNetSellableQuantity(
+                            holding.getSymbol(), true);
+                    if (brokerSellable == null || brokerSellable != holding.getTotalQuantity()) {
+                        System.err.println("[HoldingsTargetSetScheduler] Holding target retry deferred for "
+                                + holding.getSymbol() + " via " + broker.getBrokerName()
+                                + ": local qty=" + holding.getTotalQuantity()
+                                + ", broker sellable qty=" + brokerSellable);
+                        continue;
+                    }
+                    placeTargetForHolding(holding, 1.003);
+                }
+            } catch (Exception e) {
+                System.err.println("[HoldingsTargetSetScheduler] Non-KITE holding target retry failed for "
+                        + broker.getBrokerName() + ": " + e.getMessage());
+            }
+        }
+    }
+
+    /**
      * Second run at 9:15 AM with 0.3% target
      */
 
