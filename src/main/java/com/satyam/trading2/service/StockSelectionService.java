@@ -3,7 +3,6 @@ package com.satyam.trading2.service;
 import com.satyam.trading2.datamodel.StockChange;
 import com.satyam.trading2.risk.Exits;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -13,9 +12,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class StockSelectionService {
@@ -24,8 +21,6 @@ public class StockSelectionService {
     private final MomentumTradingStateService stateService;
     private final Map<String, Double> prevCloseMap = new ConcurrentHashMap<>();
     private static final Map<String, Double> ltpMap = new ConcurrentHashMap<>();
-    private static final AtomicLong FIRST_MARKET_LTP_EPOCH_MS = new AtomicLong(0L);
-    private static volatile LocalDate firstLivePriceDate = LocalDate.now(ZONE);
 
     // Immutable snapshots are replaced atomically after each calculation.
     private volatile Set<String> selectedGainers = Collections.emptySet();
@@ -199,29 +194,7 @@ public class StockSelectionService {
     public static void updateLtp(String symbol, double ltp) {
         if (symbol != null && Double.isFinite(ltp) && ltp > 0) {
             ltpMap.put(symbol, ltp);
-            LocalDate today = LocalDate.now(ZONE);
-            if (!today.equals(firstLivePriceDate)) {
-                synchronized (StockSelectionService.class) {
-                    if (!today.equals(firstLivePriceDate)) {
-                        FIRST_MARKET_LTP_EPOCH_MS.set(0L);
-                        firstLivePriceDate = today;
-                    }
-                }
-            }
-            LocalTime marketTime = LocalTime.now(ZONE);
-            if (!marketTime.isBefore(LocalTime.of(9, 15))
-                    && marketTime.isBefore(LocalTime.of(15, 31))) {
-                long now = System.currentTimeMillis();
-                if (FIRST_MARKET_LTP_EPOCH_MS.compareAndSet(0L, now)) {
-                    log.info("[BUY-OBS] FIRST_MARKET_SESSION_LTP symbol={} ltp={} epochMs={} marketTime={} thread={}",
-                            symbol, ltp, now, marketTime, Thread.currentThread().getName());
-                }
-            }
         }
-    }
-
-    public static long getFirstMarketLtpEpochMs() {
-        return FIRST_MARKET_LTP_EPOCH_MS.get();
     }
 
     public double getLatestPrice(String symbol) {
