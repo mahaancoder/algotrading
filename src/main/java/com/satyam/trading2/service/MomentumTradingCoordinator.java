@@ -72,19 +72,42 @@ public class MomentumTradingCoordinator {
     }
 
     public Map<String, Object> executeScheduled(String slot, String executionIntervalId, double budget) {
+        return executeScheduled(slot, executionIntervalId, budget,
+                System.currentTimeMillis(), System.currentTimeMillis());
+    }
+
+    public Map<String, Object> executeScheduled(String slot, String executionIntervalId, double budget,
+            long schedulerTriggerEpochMs, long schedulerAsyncStartEpochMs) {
+        long cycleStartEpochMs = System.currentTimeMillis();
+        log.info("[BUY-OBS] CYCLE_ENTERED executionId={} slot={} triggerToCoordinatorMs={} asyncToCoordinatorMs={} thread={}",
+                executionIntervalId, slot, cycleStartEpochMs - schedulerTriggerEpochMs,
+                cycleStartEpochMs - schedulerAsyncStartEpochMs, Thread.currentThread().getName());
         synchronized (batchLock) {
             LocalTime at = LocalTime.parse(slot);
             LocalTime now = LocalTime.now(ZONE);
             if (now.isAfter(at.plusSeconds(45))) {
+                log.info("[BUY-OBS] CYCLE_SKIPPED executionId={} reason=SKIPPED_LATE now={} slot={}",
+                        executionIntervalId, now, slot);
                 return result("SKIPPED_LATE", 0, 0);
             }
             if (!state.markScheduleExecuted(executionIntervalId)) {
+                log.info("[BUY-OBS] CYCLE_SKIPPED executionId={} reason=ALREADY_EXECUTED", executionIntervalId);
                 return result("ALREADY_EXECUTED", 0, 0);
             }
         }
 
+        long selectionStartEpochMs = System.currentTimeMillis();
+        log.info("[BUY-OBS] SELECTION_STARTED executionId={} previousCloseCount={} livePriceCount={}",
+                executionIntervalId, selection.getPreviousCloseCount(), StockSelectionService.getLivePriceCount());
         selection.updateSelection();
-        return executeBatch(currentCandidates(), budget, false);
+        long selectionEndEpochMs = System.currentTimeMillis();
+        List<Candidate> candidates = currentCandidates();
+        log.info("[BUY-OBS] SELECTION_COMPLETED executionId={} durationMs={} candidates={} gainers={} losers={} previousCloseCount={} livePriceCount={} lastRefreshEpochMs={}",
+                executionIntervalId, selectionEndEpochMs - selectionStartEpochMs, candidates.size(),
+                selection.getCurrentGainers().size(), selection.getCurrentLosers().size(),
+                selection.getPreviousCloseCount(), StockSelectionService.getLivePriceCount(),
+                selection.getLastSelectionRefreshEpochMs());
+        return executeBatch(candidates, budget, false, executionIntervalId);
     }
 
     public Map<String, Object> executeNewCandidates() {
@@ -109,6 +132,12 @@ public class MomentumTradingCoordinator {
      */
     private Map<String, Object> executeBatch(List<Candidate> candidates,
             double budget, boolean markSeen) {
+        return executeBatch(candidates, budget, markSeen, "manual-" + System.currentTimeMillis());
+    }
+
+    private Map<String, Object> executeBatch(List<Candidate> candidates,
+            double budget, boolean markSeen, String executionId) {
+        long preflightStartEpochMs = System.currentTimeMillis();
 
         List<ExecutionTask> tasks = new ArrayList<>();
         Set<String> considered = new LinkedHashSet<>();
@@ -195,11 +224,19 @@ public class MomentumTradingCoordinator {
             }
         }
 
+        long preflightEndEpochMs = System.currentTimeMillis();
+        log.info("[BUY-OBS] PREFLIGHT_COMPLETED executionId={} durationMs={} candidates={} considered={} tasksReserved={} skipped={} thread={}",
+                executionId, preflightEndEpochMs - preflightStartEpochMs, candidates.size(),
+                considered.size(), tasks.size(), skipped, Thread.currentThread().getName());
+
         List<CompletableFuture<ExecutionResult>> futures = new ArrayList<>(tasks.size());
         for (ExecutionTask task : tasks) {
             try {
+                long taskSubmittedEpochMs = System.currentTimeMillis();
+                log.info("[BUY-OBS] BUY_TASK_SUBMITTED executionId={} symbol={} qty={} ltp={} executor={}",
+                        executionId, task.symbol, task.quantity, task.ltp, "momentumOrderExecutor");
                 futures.add(CompletableFuture.supplyAsync(
-                        () -> executeCandidate(task), momentumOrderExecutor));
+                        () -> executeCandidate(task, executionId, taskSubmittedEpochMs), momentumOrderExecutor));
             } catch (RuntimeException submissionFailure) {
                 // The task did not enter the executor, so no broker request was
                 // attempted and this reservation is safe to release.
@@ -232,17 +269,29 @@ public class MomentumTradingCoordinator {
         return result("COMPLETED", submitted, skipped);
     }
 
-    private ExecutionResult executeCandidate(ExecutionTask task) {
+    private ExecutionResult executeCandidate(ExecutionTask task, String executionId, long taskSubmittedEpochMs) {
+        long workerStartEpochMs = System.currentTimeMillis();
+        log.info("[BUY-OBS] BUY_WORKER_STARTED executionId={} symbol={} queueDelayMs={} thread={}",
+                executionId, task.symbol, workerStartEpochMs - taskSubmittedEpochMs,
+                Thread.currentThread().getName());
         TradeSignal signal = new TradeSignal(BUY, task.symbol, task.ltp, 0.0,
                 task.ltp * 1.01, task.quantity, task.candidate.reason, STRATEGY);
         signal.setEntryType(task.candidate.entryType);
 
         try {
+            long executionStartEpochMs = System.currentTimeMillis();
+            log.info("[BUY-OBS] ORDER_EXECUTION_ENTERED executionId={} symbol={} workerToExecutionMs={}",
+                    executionId, task.symbol, executionStartEpochMs - workerStartEpochMs);
             String orderId = execution.execute(signal);
+            long executionEndEpochMs = System.currentTimeMillis();
             if (orderId == null) {
+                log.info("[BUY-OBS] ORDER_EXECUTION_RETURNED executionId={} symbol={} accepted=false durationMs={}",
+                        executionId, task.symbol, executionEndEpochMs - executionStartEpochMs);
                 state.releaseReservationAfterNoOrder(task.symbol);
                 return ExecutionResult.SKIPPED;
             }
+            log.info("[BUY-OBS] ORDER_EXECUTION_RETURNED executionId={} symbol={} accepted=true orderId={} durationMs={}",
+                    executionId, task.symbol, orderId, executionEndEpochMs - executionStartEpochMs);
 
             // The broker accepted the BUY request. Blacklist immediately so the symbol
             // disappears from both candidate lists while the order remains reserved
