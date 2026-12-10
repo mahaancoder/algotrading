@@ -8,5 +8,6 @@ package com.satyam.trading2.broker;
 public enum ExecutionRoute {
     KITE,
     INDSTOCKS,
-    SHOONYA
+    SHOONYA,
+    FLATTRADE
 }
