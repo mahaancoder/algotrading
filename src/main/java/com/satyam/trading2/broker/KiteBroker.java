@@ -101,10 +101,20 @@ public class KiteBroker implements Broker {
 
     @Override
     public void modifyOrder(String brokerOrderId, OrderRequest request) {
-        // Generic broker callers do not carry the Position-aware SELL reservation
-        // required for safe modification. Never turn a modify request into a cancel.
-        throw new UnsupportedOperationException(
-                "Kite SELL modifications must be routed through BrokerOrderRouter.modifyStopLossSell");
+        // Only the position-aware router may grant this thread-bound SELL capability.
+        if (!SellOrderAuthorizationContext.isAuthorized() || request == null
+                || request.getTransactionType() != TransactionType.SELL
+                || request.getOrderType() != OrderType.STOP_LOSS) {
+            throw new UnsupportedOperationException(
+                    "Kite SL modifications require BrokerOrderRouter SELL authorization");
+        }
+        OrderServiceV2.KiteModificationResult result = orderServiceV2.modifyRoutedStopLossSell(
+                brokerOrderId, request.getSymbol(), request.getTriggerPrice(), request.getPrice(),
+                request.getQuantity(), request.getProductType() == ProductType.DELIVERY,
+                request.getStrategyId());
+        if (result != OrderServiceV2.KiteModificationResult.MODIFIED) {
+            throw new IllegalStateException("Kite SL modification was not exchange-confirmed: " + result);
+        }
     }
 
     @Override
