@@ -9,12 +9,27 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @Component
 @RequiredArgsConstructor
 public class MomentumTradingScheduler {
     private static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter INTERVAL_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd@HH:mm:ss");
+
+    // Dedicated pool so momentum cycles never compete with the ForkJoin common pool
+    // (used by parallel streams and other CompletableFuture work).
+    private static final ExecutorService CYCLE_EXECUTOR = Executors.newFixedThreadPool(4, new ThreadFactory() {
+        private final AtomicInteger sequence = new AtomicInteger(1);
+        @Override public Thread newThread(Runnable runnable) {
+            Thread thread = new Thread(runnable, "momentum-cycle-" + sequence.getAndIncrement());
+            thread.setDaemon(true);
+            return thread;
+        }
+    });
 
     private final MomentumTradingCoordinator coordinator;
     @Scheduled(cron="1-59/2 15-19 9 * * MON-FRI",zone="Asia/Kolkata") public void batch091501To091959(){runEveryTwoSeconds();}
@@ -30,7 +45,7 @@ public class MomentumTradingScheduler {
     @Scheduled(cron="0 0 14 * * MON-FRI",zone="Asia/Kolkata") public void batch1400(){run("14:00",10000);}
     private void run(String slot,double budget){
         String executionId = java.time.LocalDate.now(ZONE) + "@" + slot;
-        java.util.concurrent.CompletableFuture.runAsync(() -> coordinator.executeScheduled(slot, executionId, budget));
+        CompletableFuture.runAsync(() -> coordinator.executeScheduled(slot, executionId, budget), CYCLE_EXECUTOR);
     }
 
     private void runEveryTwoSeconds(){
@@ -52,6 +67,6 @@ public class MomentumTradingScheduler {
                         + " error=" + failure.getMessage());
                 throw failure;
             }
-        });
+        }, CYCLE_EXECUTOR);
     }
 }

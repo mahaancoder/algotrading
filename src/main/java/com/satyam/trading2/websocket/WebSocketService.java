@@ -30,6 +30,26 @@ public class WebSocketService {
     private final KillSwitchService killSwitchService;
     private final com.satyam.trading2.service.MomentumTrailingExitService momentumTrailingExitService;
 
+    private static final int TICK_POOL_SIZE = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
+    private static final java.util.concurrent.ExecutorService TICK_EXECUTOR =
+            java.util.concurrent.Executors.newFixedThreadPool(TICK_POOL_SIZE, new java.util.concurrent.ThreadFactory() {
+                private final java.util.concurrent.atomic.AtomicInteger sequence = new java.util.concurrent.atomic.AtomicInteger(1);
+                @Override public Thread newThread(Runnable runnable) {
+                    Thread thread = new Thread(runnable, "tick-ltp-" + sequence.getAndIncrement());
+                    thread.setDaemon(true);
+                    return thread;
+                }
+            });
+
+    private static final class AcceptedTick {
+        final String symbol;
+        final double price;
+        AcceptedTick(String symbol, double price) {
+            this.symbol = symbol;
+            this.price = price;
+        }
+    }
+
     private volatile KiteTicker activeTicker;
     private final Set<Long> fullModeTokens = ConcurrentHashMap.newKeySet();
     private final Map<String, Long> lastExchangeTickTimestamp = new ConcurrentHashMap<>();
@@ -65,8 +85,10 @@ public class WebSocketService {
             final long batchArrivalNanos = System.nanoTime();
             Set<Object> outOfOrderTicks = Collections.newSetFromMap(new IdentityHashMap<>());
 
-            // Highest priority: process every delivered tick for open positions
-            // before any non-protective work.
+            java.util.List<AcceptedTick> acceptedTicks = new ArrayList<>(ticks.size());
+
+            // Highest priority: validate every delivered tick, publish its price,
+            // then run protective trailing-exit work before any non-protective work.
             for (var tick : ticks) {
                 Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
                 if (instrument == null || instrument.getTradingSymbol() == null) continue;
@@ -111,13 +133,23 @@ public class WebSocketService {
                 }
 
                 LatestPriceHelper.updatePrice(symbol, price, sourceTimestampMillis);
+                // Publish the selection LTP now (cheap map put) so slow trailing-state
+                // persistence for one symbol cannot delay fresh prices for the others.
+                // Stale/out-of-order ticks never reach this point.
+                updatePriceEverywhere(symbol, price);
+                acceptedTicks.add(new AcceptedTick(symbol, price));
+            }
+
+            // Trailing-exit work runs after all accepted prices are published,
+            // and still before any non-protective work below.
+            for (AcceptedTick accepted : acceptedTicks) {
                 long started = System.nanoTime();
-                momentumTrailingExitService.onPriceTick(symbol, price);
+                momentumTrailingExitService.onPriceTick(accepted.symbol, accepted.price);
                 long processingMs = (System.nanoTime() - started) / 1_000_000L;
                 long batchLagMs = (started - batchArrivalNanos) / 1_000_000L;
                 if (processingMs > 10 || batchLagMs > 100) {
                     log.warn("[KiteTick] trailing latency symbol={} processingMs={} batchLagMs={} batchSize={}",
-                            symbol, processingMs, batchLagMs, ticks.size());
+                            accepted.symbol, processingMs, batchLagMs, ticks.size());
                 }
             }
 
@@ -125,11 +157,7 @@ public class WebSocketService {
             // Do not serialize hundreds of symbols behind one worker: the opening
             // momentum window is only five minutes. Preserve the previous parallel
             // batch throughput while keeping trailing-exit processing strictly first.
-            ticks.parallelStream().forEach(tick -> {
-                if (!outOfOrderTicks.contains(tick)) {
-                    processNonProtectiveTick(tick, killSwitchActive);
-                }
-            });
+            processNonProtectiveTicksInParallel(ticks, outOfOrderTicks, killSwitchActive);
         });
 
         try {
@@ -140,6 +168,41 @@ public class WebSocketService {
             throw new IllegalStateException("Could not configure Kite WebSocket reconnection", e);
         }
         ticker.connect();
+    }
+
+    /**
+     * Splits the batch across a dedicated pool (not the ForkJoin common pool) and
+     * waits for completion, so tick bursts at 9:15 cannot starve scheduler work.
+     */
+    private void processNonProtectiveTicksInParallel(java.util.List<com.zerodhatech.models.Tick> ticks,
+                                                      Set<Object> outOfOrderTicks, boolean killSwitchActive) {
+        int chunkSize = Math.max(1, (ticks.size() + TICK_POOL_SIZE - 1) / TICK_POOL_SIZE);
+        java.util.List<java.util.concurrent.Future<?>> futures = new ArrayList<>();
+        for (int from = 0; from < ticks.size(); from += chunkSize) {
+            final java.util.List<com.zerodhatech.models.Tick> chunk =
+                    ticks.subList(from, Math.min(ticks.size(), from + chunkSize));
+            futures.add(TICK_EXECUTOR.submit(() -> {
+                for (com.zerodhatech.models.Tick tick : chunk) {
+                    if (!outOfOrderTicks.contains(tick)) {
+                        try {
+                            processNonProtectiveTick(tick, killSwitchActive);
+                        } catch (RuntimeException e) {
+                            log.error("[KiteTick] Non-protective tick processing failed: {}", e.getMessage(), e);
+                        }
+                    }
+                }
+            }));
+        }
+        for (java.util.concurrent.Future<?> future : futures) {
+            try {
+                future.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (java.util.concurrent.ExecutionException e) {
+                log.error("[KiteTick] Tick chunk failed: {}", e.getMessage(), e);
+            }
+        }
     }
 
     /**
