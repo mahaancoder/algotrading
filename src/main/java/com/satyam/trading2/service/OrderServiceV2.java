@@ -248,6 +248,7 @@ public class OrderServiceV2 {
             rateLimiter.acquire("modifyOrderSell");
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(kiteConfig.getBaseUrl() + "/orders/regular/" + orderId))
+                    .header("X-Kite-Version", "3")
                     .header("Authorization", kiteConfig.getAuthHeader())
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .timeout(java.time.Duration.ofSeconds(3))
@@ -267,7 +268,8 @@ public class OrderServiceV2 {
             }
 
             JsonNode json = objectMapper.readTree(response.body());
-            if (json == null || !"success".equals(json.path("status").asText())) {
+            if (json == null || !"success".equals(json.path("status").asText())
+                    || !orderId.equals(json.path("data").path("order_id").asText())) {
                 String message = json == null ? "" : json.path("message").asText("");
                 String normalized = message.toLowerCase(Locale.ROOT);
                 if (normalized.contains("maximum allowed modifications")
@@ -281,26 +283,40 @@ public class OrderServiceV2 {
             }
 
             rateLimiter.recordSuccessfulResponse();
-            List<Order> snapshot = fetchOrdersSnapshot();
-            if (snapshot == null) return KiteModificationResult.UNKNOWN;
-            Order confirmed = snapshot.stream().filter(Objects::nonNull)
-                    .filter(order -> orderId.equals(order.getOrderId())).findFirst().orElse(null);
-            if (confirmed == null || !"SELL".equalsIgnoreCase(confirmed.getTransactionType())
-                    || !"SL".equalsIgnoreCase(confirmed.getOrderType())
-                    || !symbol.equalsIgnoreCase(confirmed.getTradingSymbol())
-                    || !(isHolding ? "CNC" : "MIS").equalsIgnoreCase(confirmed.getProduct())
-                    || !isActiveOrderStatus(confirmed.getStatus())
-                    || confirmed.getFilledQuantity() == null || confirmed.getFilledQuantity() != 0
-                    || confirmed.getQuantity() == null || confirmed.getQuantity() != quantity
-                    || confirmed.getPrice() == null
-                    || Math.abs(confirmed.getPrice() - sanitized.getPrice()) > 1.0e-8
-                    || confirmed.getTriggerPrice() == null
-                    || Math.abs(confirmed.getTriggerPrice() - sanitized.getTriggerPrice()) > 1.0e-8) {
-                System.err.println("[KiteModify] Order-book confirmation mismatch for " + orderId
-                        + "; modification remains unresolved and replacement is blocked.");
-                return KiteModificationResult.UNKNOWN;
-            }
-            return KiteModificationResult.MODIFIED;
+            long confirmDeadline = System.currentTimeMillis() + 2000L;
+            do {
+                List<Order> snapshot = fetchOrdersSnapshot();
+                if (snapshot == null) return KiteModificationResult.UNKNOWN;
+                Order confirmed = snapshot.stream().filter(Objects::nonNull)
+                        .filter(order -> orderId.equals(order.getOrderId())).findFirst().orElse(null);
+                if (confirmed == null || confirmed.getFilledQuantity() == null
+                        || confirmed.getFilledQuantity() != 0) {
+                    return KiteModificationResult.UNKNOWN;
+                }
+                boolean identityMatches = "SELL".equalsIgnoreCase(confirmed.getTransactionType())
+                        && "SL".equalsIgnoreCase(confirmed.getOrderType())
+                        && symbol.equalsIgnoreCase(confirmed.getTradingSymbol())
+                        && (isHolding ? "CNC" : "MIS").equalsIgnoreCase(confirmed.getProduct())
+                        && confirmed.getQuantity() != null && confirmed.getQuantity() == quantity;
+                boolean pricesMatch = confirmed.getPrice() != null
+                        && Math.abs(confirmed.getPrice() - sanitized.getPrice()) <= 1.0e-8
+                        && confirmed.getTriggerPrice() != null
+                        && Math.abs(confirmed.getTriggerPrice() - sanitized.getTriggerPrice()) <= 1.0e-8;
+                boolean exchangeWorking = "OPEN".equalsIgnoreCase(confirmed.getStatus())
+                        || "TRIGGER PENDING".equalsIgnoreCase(confirmed.getStatus())
+                        || "UPDATE".equalsIgnoreCase(confirmed.getStatus());
+                if (identityMatches && pricesMatch && exchangeWorking) {
+                    return KiteModificationResult.MODIFIED;
+                }
+                // Kite exposes intermediate MODIFY/VALIDATION pending statuses.
+                // Wait briefly for exchange confirmation; never infer success from
+                // the HTTP acknowledgement alone.
+                if (System.currentTimeMillis() >= confirmDeadline) break;
+                Thread.sleep(200L);
+            } while (System.currentTimeMillis() <= confirmDeadline);
+            System.err.println("[KiteModify] Exchange confirmation timed out for " + orderId
+                    + "; existing reservation retained and replacement blocked.");
+            return KiteModificationResult.UNKNOWN;
         } catch (Exception e) {
             System.err.println("[KiteModify] Ambiguous failure modifying " + orderId
                     + "; keep existing order and reconcile before any further action: " + e.getMessage());
