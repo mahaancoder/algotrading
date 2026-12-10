@@ -792,12 +792,6 @@ public class MomentumTrailingExitService {
             manageExitOrder(position, state, LatestPriceHelper.getLatestPrice(position.getSymbol()), breakEven, true);
             return;
         }
-        if ("MODIFY_PENDING".equals(state.getOrderActionState())
-                || "MODIFY_UNCERTAIN".equals(state.getOrderActionState())) {
-            alert(position, "TRAILING_STOP_MODIFICATION_UNCERTAIN",
-                    "A prior Kite SL modification has not been conclusively reconciled. No further modify, cancel or replacement request will be sent.");
-            return;
-        }
         if (state.getExitOrderId() == null && position.getStopLossOrderId() != null) {
             state.setExitOrderId(position.getStopLossOrderId());
             state.setExitOrderIsStopLoss(true);
@@ -841,6 +835,28 @@ public class MomentumTrailingExitService {
             clearCurrentExitOrder(position, state);
             placeStop(position, state, breakEven, ltp);
             return;
+        }
+        if ("MODIFY_PENDING".equals(state.getOrderActionState())
+                || "MODIFY_UNCERTAIN".equals(state.getOrderActionState())) {
+            boolean confirmed = brokerOrderRouter.isStopLossModificationConfirmed(position,
+                    state.getExitOrderId(), state.getPendingTriggerPrice(),
+                    state.getPendingLimitPrice(), state.getPendingOrderQuantity());
+            if (confirmed) {
+                state.setWorkingTriggerPrice(state.getPendingTriggerPrice());
+                state.setWorkingLimitPrice(state.getPendingLimitPrice());
+                state.setWorkingOrderQuantity(state.getPendingOrderQuantity());
+                state.setOrderResizeRequired(false);
+                state.setOrderActionState("WORKING");
+                state.setPendingTriggerPrice(0);
+                state.setPendingLimitPrice(0);
+                state.setPendingOrderQuantity(0);
+                state.setLastOrderActionAt(System.currentTimeMillis());
+                stateRepository.save(state);
+            } else {
+                alert(position, "TRAILING_STOP_MODIFICATION_UNCERTAIN",
+                        "The prior Kite modification is still not exchange-confirmed. Existing order and reservation are retained; no new order write is permitted.");
+                return;
+            }
         }
         if (isExitTriggered(state)) {
             manageExitOrder(position, state, LatestPriceHelper.getLatestPrice(position.getSymbol()), breakEven, true);
