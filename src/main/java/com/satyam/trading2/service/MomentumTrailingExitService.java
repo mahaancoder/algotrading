@@ -869,7 +869,8 @@ public class MomentumTrailingExitService {
                 || (state.getWorkingTriggerPrice() > 0
                     && state.getDesiredTriggerPrice() > state.getWorkingTriggerPrice()
                         + tickSize(position.getSymbol()) / 2.0);
-        if (!quantityResizeRequired && priceChangeRequired && state.isExitOrderIsStopLoss()) {
+        if (!quantityResizeRequired && priceChangeRequired && state.isExitOrderIsStopLoss()
+                && !"REPLACE_PENDING".equals(state.getOrderActionState())) {
             PricePair desired = stopPrices(position.getSymbol(), state.getDesiredTriggerPrice(),
                     state.getDesiredLimitPrice(), breakEven);
             if (desired == null) {
