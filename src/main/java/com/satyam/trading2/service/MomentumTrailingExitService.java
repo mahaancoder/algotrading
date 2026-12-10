@@ -281,13 +281,19 @@ public class MomentumTrailingExitService {
         ThreadPoolExecutor executor = trailingManagementExecutor;
         if (executor == null || executor.isShutdown()) return;
         String key = position.compositeKey();
+        long submittedAt = System.currentTimeMillis();
         if (!queuedManagementKeys.add(key)) {
             if (urgent) dirtyManagementKeys.add(key);
+            log.info("[TRAILING-OBS] MANAGEMENT_COALESCED symbol={} urgent={} dirty={} activeWorkers={} queuedTasks={}",
+                    position.getSymbol(), urgent, urgent, executor.getActiveCount(), executor.getQueue().size());
             return;
         }
         try {
             executor.execute(new TrailingManagementTask(position, urgent,
-                    managementTaskSequence.incrementAndGet()));
+                    managementTaskSequence.incrementAndGet(), submittedAt));
+            log.info("[TRAILING-OBS] MANAGEMENT_QUEUED symbol={} urgent={} activeWorkers={} queuedTasks={} poolSize={}",
+                    position.getSymbol(), urgent, executor.getActiveCount(), executor.getQueue().size(),
+                    executor.getPoolSize());
         } catch (java.util.concurrent.RejectedExecutionException rejected) {
             queuedManagementKeys.remove(key);
             // The durable trigger remains latched; the periodic reconciliation
@@ -301,11 +307,13 @@ public class MomentumTrailingExitService {
         private final Position position;
         private final boolean urgent;
         private final long sequence;
+        private final long submittedAtEpochMs;
 
-        private TrailingManagementTask(Position position, boolean urgent, long sequence) {
+        private TrailingManagementTask(Position position, boolean urgent, long sequence, long submittedAtEpochMs) {
             this.position = position;
             this.urgent = urgent;
             this.sequence = sequence;
+            this.submittedAtEpochMs = submittedAtEpochMs;
         }
 
         @Override public int compareTo(TrailingManagementTask other) {
@@ -315,13 +323,21 @@ public class MomentumTrailingExitService {
 
         @Override public void run() {
             String key = position.compositeKey();
+            long workerStartedAt = System.currentTimeMillis();
+            log.info("[TRAILING-OBS] MANAGEMENT_WORKER_STARTED symbol={} urgent={} queueWaitMs={} activeWorkers={} queuedTasks={} thread={}",
+                    position.getSymbol(), urgent, workerStartedAt - submittedAtEpochMs,
+                    trailingManagementExecutor.getActiveCount(), trailingManagementExecutor.getQueue().size(),
+                    Thread.currentThread().getName());
             try {
                 processPositionManagement(position);
             } finally {
+                long finishedAt = System.currentTimeMillis();
                 queuedManagementKeys.remove(key);
-                if (dirtyManagementKeys.remove(key) && position.isOpen()) {
-                    enqueuePositionManagement(position, true);
-                }
+                boolean dirty = dirtyManagementKeys.remove(key);
+                log.info("[TRAILING-OBS] MANAGEMENT_WORKER_FINISHED symbol={} urgent={} totalDurationMs={} dirtyFollowUp={} activeWorkers={} queuedTasks={}",
+                        position.getSymbol(), urgent, finishedAt - workerStartedAt, dirty,
+                        trailingManagementExecutor.getActiveCount(), trailingManagementExecutor.getQueue().size());
+                if (dirty && position.isOpen()) enqueuePositionManagement(position, true);
             }
         }
     }
@@ -334,19 +350,32 @@ public class MomentumTrailingExitService {
                 || !MomentumTrailingPolicy.isStateStoreWritable(environment)) return;
         String today = LocalDate.now(ZONE).toString();
         Object lifecycleLock = SellLifecycleLockRegistry.lockFor(position);
+        long lockRequestedAt = System.currentTimeMillis();
         synchronized (lifecycleLock) {
-            stateRepository.restoreBuyOrderIds(position, today);
-            if (!MomentumTrailingPolicy.isManagedPosition(position, pendingOrderRepository)) return;
-            LocalTime now = LocalTime.now(ZONE);
-            LocalTime eodCutoff = parseTime(eodCutoffText, LocalTime.of(15, 0));
+            long lockAcquiredAt = System.currentTimeMillis();
+            log.info("[TRAILING-OBS] POSITION_LOCK_ACQUIRED symbol={} lockWaitMs={} thread={}",
+                    position.getSymbol(), lockAcquiredAt - lockRequestedAt, Thread.currentThread().getName());
+            String outcome = "COMPLETED";
             try {
+                stateRepository.restoreBuyOrderIds(position, today);
+                if (!MomentumTrailingPolicy.isManagedPosition(position, pendingOrderRepository)) {
+                    outcome = "NOT_MANAGED";
+                    return;
+                }
+                LocalTime now = LocalTime.now(ZONE);
+                LocalTime eodCutoff = parseTime(eodCutoffText, LocalTime.of(15, 0));
                 // Serialize all paths for this position, while allowing independent
                 // symbols to progress on separate worker threads.
                 manageOne(position, now, eodCutoff);
             } catch (Exception e) {
+                outcome = "FAILED";
                 log.error("[MomentumTrailing] {} failed closed: {}", position.getSymbol(), e.getMessage(), e);
                 alert(position, "TRAILING_MANAGER_ERROR",
                         "Exit manager failed; no replacement SELL was assumed. " + e.getMessage());
+            } finally {
+                log.info("[TRAILING-OBS] POSITION_MANAGEMENT_COMPLETED symbol={} outcome={} lockHoldMs={} thread={}",
+                        position.getSymbol(), outcome, System.currentTimeMillis() - lockAcquiredAt,
+                        Thread.currentThread().getName());
             }
         }
     }
@@ -926,8 +955,14 @@ public class MomentumTrailingExitService {
                 return;
             }
             int quantity = position.getTotalQuantity();
+            long brokerCallStartedAt = System.currentTimeMillis();
+            log.info("[TRAILING-OBS] KITE_LIMIT_SELL_REQUEST symbol={} qty={} limit={} thread={}",
+                    position.getSymbol(), quantity, limit, Thread.currentThread().getName());
             String orderId = brokerOrderRouter.placeLimitSell(position, position.getSymbol(),
                     limit, quantity, false, position.getStrategy());
+            log.info("[TRAILING-OBS] KITE_LIMIT_SELL_RESPONSE symbol={} durationMs={} accepted={} orderId={}",
+                    position.getSymbol(), System.currentTimeMillis() - brokerCallStartedAt,
+                    orderId != null, orderId);
             if (orderId == null) {
                 alert(position, "AFTERNOON_LIMIT_SUBMISSION_FAILED",
                         "Broker did not confirm acceptance of the 14:00 afternoon SELL LIMIT.");
@@ -976,8 +1011,14 @@ public class MomentumTrailingExitService {
                 return;
             }
             int quantity = position.getTotalQuantity();
+            long brokerCallStartedAt = System.currentTimeMillis();
+            log.info("[TRAILING-OBS] KITE_SL_LIMIT_REQUEST symbol={} qty={} trigger={} limit={} thread={}",
+                    position.getSymbol(), quantity, prices.trigger, prices.limit, Thread.currentThread().getName());
             String orderId = brokerOrderRouter.placeStopLossSell(position, position.getSymbol(),
                     prices.trigger, prices.limit, quantity, position.getStrategy());
+            log.info("[TRAILING-OBS] KITE_SL_LIMIT_RESPONSE symbol={} durationMs={} accepted={} orderId={}",
+                    position.getSymbol(), System.currentTimeMillis() - brokerCallStartedAt,
+                    orderId != null, orderId);
             if (orderId == null) {
                 alert(position, "SL_LIMIT_SUBMISSION_FAILED",
                         "Broker did not confirm acceptance of the protective SELL SL-LIMIT order.");
