@@ -107,10 +107,10 @@ public class MomentumTradingCoordinator {
                 selection.getCurrentGainers().size(), selection.getCurrentLosers().size(),
                 selection.getPreviousCloseCount(), StockSelectionService.getLivePriceCount(),
                 selection.getLastSelectionRefreshEpochMs());
-        log.info("[BUY-OBS] MARKET_DATA_READINESS executionId={} firstValidLivePriceEpochMs={} firstLivePriceAgeAtCycleMs={} previousCloseCount={} livePriceCount={}",
-                executionIntervalId, StockSelectionService.getFirstLivePriceEpochMs(),
-                StockSelectionService.getFirstLivePriceEpochMs() > 0
-                        ? selectionEndEpochMs - StockSelectionService.getFirstLivePriceEpochMs() : -1L,
+        log.info("[BUY-OBS] MARKET_DATA_READINESS executionId={} firstMarketSessionLtpEpochMs={} firstMarketLtpAgeAtCycleMs={} previousCloseCount={} livePriceCount={}",
+                executionIntervalId, StockSelectionService.getFirstMarketLtpEpochMs(),
+                StockSelectionService.getFirstMarketLtpEpochMs() > 0
+                        ? selectionEndEpochMs - StockSelectionService.getFirstMarketLtpEpochMs() : -1L,
                 selection.getPreviousCloseCount(), StockSelectionService.getLivePriceCount());
         return executeBatch(candidates, budget, false, executionIntervalId);
     }
