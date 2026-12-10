@@ -2,7 +2,6 @@ package com.satyam.trading2.websocket;
 
 import com.satyam.trading2.datamodel.*;
 import com.satyam.trading2.helpers.LatestPriceHelper;
-import com.satyam.trading2.service.KillSwitchService;
 import com.satyam.trading2.service.MomentumTrailingExitService;
 import com.satyam.trading2.service.StockSelectionService;
 import lombok.RequiredArgsConstructor;
@@ -15,8 +14,6 @@ import com.zerodhatech.kiteconnect.kitehttp.exceptions.KiteException;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.Set;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static com.satyam.trading2.datamodel.Nifty500Stocks.getInstrumentFromToken;
@@ -27,19 +24,7 @@ import static com.satyam.trading2.datamodel.Nifty500Stocks.getInstrumentFromToke
 public class WebSocketService {
 
     private final com.satyam.trading2.domain.service.PositionManager positionManager;
-    private final KillSwitchService killSwitchService;
     private final com.satyam.trading2.service.MomentumTrailingExitService momentumTrailingExitService;
-
-    private static final int TICK_POOL_SIZE = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
-    private static final java.util.concurrent.ExecutorService TICK_EXECUTOR =
-            java.util.concurrent.Executors.newFixedThreadPool(TICK_POOL_SIZE, new java.util.concurrent.ThreadFactory() {
-                private final java.util.concurrent.atomic.AtomicInteger sequence = new java.util.concurrent.atomic.AtomicInteger(1);
-                @Override public Thread newThread(Runnable runnable) {
-                    Thread thread = new Thread(runnable, "tick-ltp-" + sequence.getAndIncrement());
-                    thread.setDaemon(true);
-                    return thread;
-                }
-            });
 
     private static final class AcceptedTick {
         final String symbol;
@@ -54,10 +39,6 @@ public class WebSocketService {
     private final Set<Long> fullModeTokens = ConcurrentHashMap.newKeySet();
     private final Map<String, Long> lastExchangeTickTimestamp = new ConcurrentHashMap<>();
     private final Set<String> missingFullTickTimestampWarnings = ConcurrentHashMap.newKeySet();
-    // Strategy and market-context work runs in parallel across the tick batch,
-    // as it did before the serialized-worker change. The trailing-exit pass above
-    // always completes first, so entry throughput cannot delay protective updates.
-
 
     public void startTicker(String apiKey, String accessToken) {
 
@@ -83,12 +64,11 @@ public class WebSocketService {
         ticker.setOnTickerArrivalListener(ticks -> {
             if (ticks == null || ticks.isEmpty()) return;
             final long batchArrivalNanos = System.nanoTime();
-            Set<Object> outOfOrderTicks = Collections.newSetFromMap(new IdentityHashMap<>());
 
             java.util.List<AcceptedTick> acceptedTicks = new ArrayList<>(ticks.size());
 
-            // Highest priority: validate every delivered tick, publish its price,
-            // then run protective trailing-exit work before any non-protective work.
+            // Validate every delivered tick and publish its price, then run
+            // protective trailing-exit work for the accepted ticks.
             for (var tick : ticks) {
                 Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
                 if (instrument == null || instrument.getTradingSymbol() == null) continue;
@@ -109,7 +89,6 @@ public class WebSocketService {
                     long exchangeMillis = exchangeTimestamp.getTime();
                     Long previousExchangeMillis = lastExchangeTickTimestamp.get(symbol);
                     if (previousExchangeMillis != null && exchangeMillis < previousExchangeMillis) {
-                        outOfOrderTicks.add(tick);
                         log.warn("[KiteTick] Out-of-order tick ignored for exit evaluation symbol={} tickTime={} lastAcceptedTime={}",
                                 symbol, exchangeTimestamp, new java.util.Date(previousExchangeMillis));
                         continue;
@@ -125,7 +104,6 @@ public class WebSocketService {
                         // Preserve the stale source timestamp so the trailing manager
                         // sees a feed gap instead of treating this old tick as fresh.
                         LatestPriceHelper.updatePrice(symbol, price, exchangeMillis);
-                        outOfOrderTicks.add(tick);
                         log.error("[KiteTick] Stale exchange tick rejected for trailing symbol={} delayMs={}",
                                 symbol, deliveryDelayMs);
                         continue;
@@ -140,8 +118,7 @@ public class WebSocketService {
                 acceptedTicks.add(new AcceptedTick(symbol, price));
             }
 
-            // Trailing-exit work runs after all accepted prices are published,
-            // and still before any non-protective work below.
+            // Trailing-exit work runs after all accepted prices are published.
             for (AcceptedTick accepted : acceptedTicks) {
                 long started = System.nanoTime();
                 momentumTrailingExitService.onPriceTick(accepted.symbol, accepted.price);
@@ -152,12 +129,6 @@ public class WebSocketService {
                             accepted.symbol, processingMs, batchLagMs, ticks.size());
                 }
             }
-
-            boolean killSwitchActive = killSwitchService.isActive();
-            // Do not serialize hundreds of symbols behind one worker: the opening
-            // momentum window is only five minutes. Preserve the previous parallel
-            // batch throughput while keeping trailing-exit processing strictly first.
-            processNonProtectiveTicksInParallel(ticks, outOfOrderTicks, killSwitchActive);
         });
 
         try {
@@ -168,59 +139,6 @@ public class WebSocketService {
             throw new IllegalStateException("Could not configure Kite WebSocket reconnection", e);
         }
         ticker.connect();
-    }
-
-    /**
-     * Splits the batch across a dedicated pool (not the ForkJoin common pool) and
-     * waits for completion, so tick bursts at 9:15 cannot starve scheduler work.
-     */
-    private void processNonProtectiveTicksInParallel(java.util.List<com.zerodhatech.models.Tick> ticks,
-                                                      Set<Object> outOfOrderTicks, boolean killSwitchActive) {
-        int chunkSize = Math.max(1, (ticks.size() + TICK_POOL_SIZE - 1) / TICK_POOL_SIZE);
-        java.util.List<java.util.concurrent.Future<?>> futures = new ArrayList<>();
-        for (int from = 0; from < ticks.size(); from += chunkSize) {
-            final java.util.List<com.zerodhatech.models.Tick> chunk =
-                    ticks.subList(from, Math.min(ticks.size(), from + chunkSize));
-            futures.add(TICK_EXECUTOR.submit(() -> {
-                for (com.zerodhatech.models.Tick tick : chunk) {
-                    if (!outOfOrderTicks.contains(tick)) {
-                        try {
-                            processNonProtectiveTick(tick, killSwitchActive);
-                        } catch (RuntimeException e) {
-                            log.error("[KiteTick] Non-protective tick processing failed: {}", e.getMessage(), e);
-                        }
-                    }
-                }
-            }));
-        }
-        for (java.util.concurrent.Future<?> future : futures) {
-            try {
-                future.get();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            } catch (java.util.concurrent.ExecutionException e) {
-                log.error("[KiteTick] Tick chunk failed: {}", e.getMessage(), e);
-            }
-        }
-    }
-
-    /**
-     * Keep the latest LTP current for selection and operational views. BUY
-     * decisions are made by the scheduled momentum-selection cycle, not by
-     * evaluating strategies on every WebSocket tick.
-     */
-    private void processNonProtectiveTick(com.zerodhatech.models.Tick tick, boolean killSwitchActive) {
-        Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
-        if (instrument == null || instrument.getTradingSymbol() == null) return;
-        String symbol = instrument.getTradingSymbol();
-        double price = tick.getLastTradedPrice();
-        if (!Double.isFinite(price) || price <= 0) return;
-
-        updatePriceEverywhere(symbol, price);
-        if (!killSwitchActive && !killSwitchService.isActive()) {
-            Nifty500Stocks.tradingSymbols.add(symbol);
-        }
     }
 
     /**

@@ -12,6 +12,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @Component
@@ -30,6 +31,9 @@ public class MomentumTradingScheduler {
             return thread;
         }
     });
+
+    // Skip-if-busy: at most one two-second cycle runs or waits at any time.
+    private final AtomicBoolean twoSecondCycleInFlight = new AtomicBoolean(false);
 
     private final MomentumTradingCoordinator coordinator;
     @Scheduled(cron="1-59/2 15-19 9 * * MON-FRI",zone="Asia/Kolkata") public void batch091501To091959(){runEveryTwoSeconds();}
@@ -55,18 +59,30 @@ public class MomentumTradingScheduler {
         long triggerEpochMs = System.currentTimeMillis();
         System.out.println("[BUY-OBS] SCHEDULER_TRIGGERED executionId=" + executionId
                 + " triggerEpochMs=" + triggerEpochMs + " thread=" + Thread.currentThread().getName());
-        CompletableFuture.runAsync(() -> {
-            long asyncStartEpochMs = System.currentTimeMillis();
-            System.out.println("[BUY-OBS] SCHEDULER_ASYNC_STARTED executionId=" + executionId
-                    + " queueDelayMs=" + (asyncStartEpochMs - triggerEpochMs)
-                    + " thread=" + Thread.currentThread().getName());
-            try {
-                coordinator.executeScheduled(slot, executionId, 50000, triggerEpochMs, asyncStartEpochMs);
-            } catch (RuntimeException failure) {
-                System.err.println("[BUY-OBS] SCHEDULED_CYCLE_FAILED executionId=" + executionId
-                        + " error=" + failure.getMessage());
-                throw failure;
-            }
-        }, CYCLE_EXECUTOR);
+        if (!twoSecondCycleInFlight.compareAndSet(false, true)) {
+            System.out.println("[BUY-OBS] CYCLE_SKIPPED executionId=" + executionId
+                    + " reason=PREVIOUS_CYCLE_IN_FLIGHT");
+            return;
+        }
+        try {
+            CompletableFuture.runAsync(() -> {
+                long asyncStartEpochMs = System.currentTimeMillis();
+                System.out.println("[BUY-OBS] SCHEDULER_ASYNC_STARTED executionId=" + executionId
+                        + " queueDelayMs=" + (asyncStartEpochMs - triggerEpochMs)
+                        + " thread=" + Thread.currentThread().getName());
+                try {
+                    coordinator.executeScheduled(slot, executionId, 50000, triggerEpochMs, asyncStartEpochMs);
+                } catch (RuntimeException failure) {
+                    System.err.println("[BUY-OBS] SCHEDULED_CYCLE_FAILED executionId=" + executionId
+                            + " error=" + failure.getMessage());
+                    throw failure;
+                } finally {
+                    twoSecondCycleInFlight.set(false);
+                }
+            }, CYCLE_EXECUTOR);
+        } catch (RuntimeException submissionFailure) {
+            twoSecondCycleInFlight.set(false);
+            throw submissionFailure;
+        }
     }
 }

@@ -278,7 +278,6 @@ public class MomentumTradingCoordinator {
         log.info("[BUY-OBS] CYCLE_COMPLETED executionId={} submitted={} skipped={} taskCount={} totalCycleMs={} thread={}",
                 executionId, submitted, skipped, tasks.size(), cycleEndEpochMs - preflightStartEpochMs,
                 Thread.currentThread().getName());
-        broadcastSnapshot();
         return result("COMPLETED", submitted, skipped);
     }
 
@@ -307,11 +306,9 @@ public class MomentumTradingCoordinator {
                     executionId, task.symbol, orderId, executionEndEpochMs - executionStartEpochMs);
 
             // The broker accepted the BUY request. Blacklist immediately so the symbol
-            // disappears from both candidate lists while the order remains reserved
+            // is excluded from later batches while the order remains reserved
             // until a broker-confirmed terminal state is reconciled.
             state.markBuyAccepted(task.symbol);
-            selection.updateSelection();
-            broadcastSnapshot();
 
             log.info("[Momentum] BUY submitted {} qty={} LTP={} orderId={} thread={}",
                     task.symbol, task.quantity, task.ltp, orderId,
