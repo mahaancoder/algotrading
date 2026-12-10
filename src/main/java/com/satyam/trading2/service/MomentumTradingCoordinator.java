@@ -265,6 +265,10 @@ public class MomentumTradingCoordinator {
             }
         }
 
+        long cycleEndEpochMs = System.currentTimeMillis();
+        log.info("[BUY-OBS] CYCLE_COMPLETED executionId={} submitted={} skipped={} taskCount={} totalCycleMs={} thread={}",
+                executionId, submitted, skipped, tasks.size(), cycleEndEpochMs - preflightStartEpochMs,
+                Thread.currentThread().getName());
         broadcastSnapshot();
         return result("COMPLETED", submitted, skipped);
     }
