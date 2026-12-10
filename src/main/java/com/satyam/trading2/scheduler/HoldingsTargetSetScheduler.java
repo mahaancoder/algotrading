@@ -33,7 +33,8 @@ public class HoldingsTargetSetScheduler {
     private final com.satyam.trading2.service.ReconciliationService reconciliationService;
 
 
-    private volatile boolean morningRecoveryRequired;
+    // Default true so a process restart between 9:05 and the retry window does not lose recovery.
+    private volatile boolean morningRecoveryRequired = true;
 
     /**
      * First morning target pass. Reconcile the complete broker snapshot before
