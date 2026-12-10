@@ -836,27 +836,106 @@ public class MomentumTrailingExitService {
             placeStop(position, state, breakEven, ltp);
             return;
         }
+        if ("MODIFY_PENDING".equals(state.getOrderActionState())
+                || "MODIFY_UNCERTAIN".equals(state.getOrderActionState())) {
+            boolean confirmed = brokerOrderRouter.isStopLossModificationConfirmed(position,
+                    state.getExitOrderId(), state.getPendingTriggerPrice(),
+                    state.getPendingLimitPrice(), state.getPendingOrderQuantity());
+            if (confirmed) {
+                state.setWorkingTriggerPrice(state.getPendingTriggerPrice());
+                state.setWorkingLimitPrice(state.getPendingLimitPrice());
+                state.setWorkingOrderQuantity(state.getPendingOrderQuantity());
+                state.setOrderResizeRequired(false);
+                state.setOrderActionState("WORKING");
+                state.setPendingTriggerPrice(0);
+                state.setPendingLimitPrice(0);
+                state.setPendingOrderQuantity(0);
+                state.setLastOrderActionAt(System.currentTimeMillis());
+                stateRepository.save(state);
+            } else {
+                alert(position, "TRAILING_STOP_MODIFICATION_UNCERTAIN",
+                        "The prior Kite modification is still not exchange-confirmed. Existing order and reservation are retained; no new order write is permitted.");
+                return;
+            }
+        }
         if (isExitTriggered(state)) {
             manageExitOrder(position, state, LatestPriceHelper.getLatestPrice(position.getSymbol()), breakEven, true);
             return;
         }
-        if (state.isOrderResizeRequired()
-                || (state.getWorkingLimitPrice() > 0 && state.getWorkingLimitPrice() + 1.0e-9 < breakEven)
+        boolean quantityResizeRequired = state.isOrderResizeRequired()
+                || state.getWorkingOrderQuantity() != position.getTotalQuantity();
+        boolean priceChangeRequired =
+                (state.getWorkingLimitPrice() > 0 && state.getWorkingLimitPrice() + 1.0e-9 < breakEven)
                 || (state.getWorkingTriggerPrice() > 0
-                    && state.getDesiredTriggerPrice() > state.getWorkingTriggerPrice() + tickSize(position.getSymbol()) / 2.0)) {
-            if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(
-                    position, state.getExitOrderId(), 3000L)) {
-                alert(position, "TRAILING_STOP_REPLACE_BLOCKED",
-                        "Existing SELL has not reached a broker-confirmed terminal/reconciled state. Stop replacement is blocked.");
+                    && state.getDesiredTriggerPrice() > state.getWorkingTriggerPrice()
+                        + tickSize(position.getSymbol()) / 2.0);
+        boolean stopOrderChangeRequired = quantityResizeRequired || priceChangeRequired;
+        if (stopOrderChangeRequired && state.isExitOrderIsStopLoss()
+                && !"REPLACE_PENDING".equals(state.getOrderActionState())) {
+            PricePair desired = stopPrices(position.getSymbol(), state.getDesiredTriggerPrice(),
+                    state.getDesiredLimitPrice(), breakEven);
+            if (desired == null) {
+                alert(position, "TRAILING_STOP_MODIFY_PRICE_INVALID",
+                        "Tick-size rounding cannot produce a valid SL-LIMIT above the current net break-even. Existing broker order is unchanged.");
                 return;
             }
-            clearCurrentExitOrder(position, state);
-            if (isExitTriggered(state)) {
-                manageExitOrder(position, state, LatestPriceHelper.getLatestPrice(position.getSymbol()), breakEven, true);
+            if (ltp + 1.0e-9 < desired.trigger + tickSize(position.getSymbol())) {
+                alert(position, "TRAILING_STOP_MODIFY_TRIGGER_CLEARANCE",
+                        "The revised SELL SL trigger is not at least one valid tick below current LTP. Existing broker order is unchanged until the trigger can be safely modified.");
                 return;
             }
-            placeStop(position, state, breakEven, ltp);
+            state.setOrderActionState("MODIFY_PENDING");
+            state.setPendingTriggerPrice(desired.trigger);
+            state.setPendingLimitPrice(desired.limit);
+            state.setPendingOrderQuantity(position.getTotalQuantity());
+            state.setOrderActionStartedAt(System.currentTimeMillis());
+            stateRepository.save(state);
+
+            com.satyam.trading2.service.OrderServiceV2.KiteModificationResult modification =
+                    brokerOrderRouter.modifyStopLossSell(position, state.getExitOrderId(),
+                            desired.trigger, desired.limit, position.getTotalQuantity(), position.getStrategy());
+            if (modification == com.satyam.trading2.service.OrderServiceV2.KiteModificationResult.MODIFIED) {
+                state.setWorkingTriggerPrice(desired.trigger);
+                state.setWorkingLimitPrice(desired.limit);
+                state.setWorkingOrderQuantity(position.getTotalQuantity());
+                state.setOrderResizeRequired(false);
+                state.setOrderActionState("WORKING");
+                state.setPendingTriggerPrice(0);
+                state.setPendingLimitPrice(0);
+                state.setPendingOrderQuantity(0);
+                state.setLastOrderActionAt(System.currentTimeMillis());
+                stateRepository.save(state);
+                log.info("[MomentumTrailing] Kite SL modified in place {} orderId={} trigger={} limit={} qty={}",
+                        position.getSymbol(), state.getExitOrderId(), desired.trigger, desired.limit,
+                        position.getTotalQuantity());
+                return;
+            }
+            if (modification == com.satyam.trading2.service.OrderServiceV2.KiteModificationResult.UNKNOWN) {
+                state.setOrderActionState("MODIFY_UNCERTAIN");
+                stateRepository.save(state);
+                alert(position, "TRAILING_STOP_MODIFY_UNCERTAIN",
+                        "Kite did not provide a conclusively verified modification result. Existing SELL reservation is retained; replacement is blocked.");
+                return;
+            }
+            // Only a definitive Kite modification-limit rejection permits fallback.
+            state.setOrderActionState("REPLACE_PENDING");
+            stateRepository.save(state);
+        } else if (!stopOrderChangeRequired) {
+            return;
         }
+
+        if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(
+                position, state.getExitOrderId(), 3000L)) {
+            alert(position, "TRAILING_STOP_REPLACE_BLOCKED",
+                    "Existing SELL has not reached a broker-confirmed terminal/reconciled state. Stop replacement is blocked.");
+            return;
+        }
+        clearCurrentExitOrder(position, state);
+        if (isExitTriggered(state)) {
+            manageExitOrder(position, state, LatestPriceHelper.getLatestPrice(position.getSymbol()), breakEven, true);
+            return;
+        }
+        placeStop(position, state, breakEven, ltp);
     }
 
     private void retireLegacyTargetsForOwnedPositions() {
@@ -1035,6 +1114,10 @@ public class MomentumTrailingExitService {
                 state.setWorkingLimitPrice(prices.limit);
                 state.setWorkingOrderQuantity(quantity);
                 state.setOrderResizeRequired(false);
+                state.setOrderActionState("WORKING");
+                state.setPendingTriggerPrice(0);
+                state.setPendingLimitPrice(0);
+                state.setPendingOrderQuantity(0);
                 state.setLastOrderActionAt(System.currentTimeMillis());
                 state.setPhase(state.isExitTriggered() ? "EXIT_TRIGGERED" : "ACTIVE");
                 stateRepository.save(state);
@@ -1197,6 +1280,10 @@ public class MomentumTrailingExitService {
                 state.setWorkingTriggerPrice(0);
                 state.setWorkingLimitPrice(0);
                 state.setWorkingOrderQuantity(0);
+                state.setOrderActionState("REPLACE_PENDING");
+                state.setPendingTriggerPrice(0);
+                state.setPendingLimitPrice(0);
+                state.setPendingOrderQuantity(0);
                 state.setLastOrderActionAt(System.currentTimeMillis());
                 stateRepository.save(state);
             }

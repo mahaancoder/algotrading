@@ -101,11 +101,20 @@ public class KiteBroker implements Broker {
 
     @Override
     public void modifyOrder(String brokerOrderId, OrderRequest request) {
-        // Kite has no direct modify in OrderServiceV2; cancel + re-place is the existing pattern
-        // (updateTargetOrder does cancel+replace internally). For now, delegate to cancel.
-        // Full modify support can be added when needed.
-        log.warn("[KiteBroker] modifyOrder called for {} — falling back to cancel (no direct modify yet)", brokerOrderId);
-        orderServiceV2.cancelOrder(brokerOrderId);
+        // Only the position-aware router may grant this thread-bound SELL capability.
+        if (!SellOrderAuthorizationContext.isAuthorized() || request == null
+                || request.getTransactionType() != TransactionType.SELL
+                || request.getOrderType() != OrderType.STOP_LOSS) {
+            throw new UnsupportedOperationException(
+                    "Kite SL modifications require BrokerOrderRouter SELL authorization");
+        }
+        OrderServiceV2.KiteModificationResult result = orderServiceV2.modifyRoutedStopLossSell(
+                brokerOrderId, request.getSymbol(), request.getTriggerPrice(), request.getPrice(),
+                request.getQuantity(), request.getProductType() == ProductType.DELIVERY,
+                request.getStrategyId());
+        if (result != OrderServiceV2.KiteModificationResult.MODIFIED) {
+            throw new IllegalStateException("Kite SL modification was not exchange-confirmed: " + result);
+        }
     }
 
     @Override

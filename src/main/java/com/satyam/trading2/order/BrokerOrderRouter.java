@@ -438,6 +438,161 @@ public class BrokerOrderRouter {
         }
     }
 
+    /** Read-only restart/timeout recovery for a previously submitted SL modification. */
+    public boolean isStopLossModificationConfirmed(Position position, String orderId,
+                                                    double triggerPrice, double limitPrice,
+                                                    int quantity) {
+        if (position == null || orderId == null || !isKite(position)) return false;
+        List<Order> snapshot = orderServiceV2.fetchOrdersSnapshot();
+        if (snapshot == null) return false;
+        Order order = snapshot.stream().filter(java.util.Objects::nonNull)
+                .filter(candidate -> orderId.equals(candidate.getOrderId())).findFirst().orElse(null);
+        boolean holding = position.getPositionType() == Position.PositionType.HOLDING;
+        boolean confirmed = order != null
+                && position.getSymbol().equalsIgnoreCase(order.getTradingSymbol())
+                && "SELL".equalsIgnoreCase(order.getTransactionType())
+                && "SL".equalsIgnoreCase(order.getOrderType())
+                && (holding ? "CNC" : "MIS").equalsIgnoreCase(order.getProduct())
+                && order.getFilledQuantity() != null && order.getFilledQuantity() == 0
+                && order.getQuantity() != null && order.getQuantity() == quantity
+                && order.getPrice() != null && Math.abs(order.getPrice() - limitPrice) <= 1.0e-8
+                && order.getTriggerPrice() != null && Math.abs(order.getTriggerPrice() - triggerPrice) <= 1.0e-8
+                && ("OPEN".equalsIgnoreCase(order.getStatus())
+                    || "TRIGGER PENDING".equalsIgnoreCase(order.getStatus())
+                    || "UPDATE".equalsIgnoreCase(order.getStatus()));
+        if (!confirmed) return false;
+        PendingOrder pending = pendingOrderRepository
+                .findByBrokerAndBrokerOrderId("KITE", orderId).orElse(null);
+        if (pending == null || pending.getFilledQty() != 0 || !pending.isOpen()) return false;
+        int previousQuantity = pending.getRequestQty();
+        if (previousQuantity != quantity) {
+            pending.setRequestQty(quantity);
+            try {
+                pendingOrderRepository.save(pending);
+            } catch (java.io.IOException e) {
+                pending.setRequestQty(previousQuantity);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Modify a live Kite protective SL-LIMIT without releasing its SELL reservation.
+     * The existing order must be unfilled and its quantity must remain unchanged.
+     * Quantity changes deliberately use the guarded cancel/reconcile/replace path.
+     */
+    public OrderServiceV2.KiteModificationResult modifyStopLossSell(
+            Position position, String orderId, double triggerPrice, double limitPrice,
+            int quantity, String strategy) {
+        if (position == null || orderId == null || !isKite(position)
+                || !position.isOpen() || position.isExitProcessed()
+                || quantity <= 0 || quantity != position.getTotalQuantity()
+                || !Double.isFinite(triggerPrice) || !Double.isFinite(limitPrice)
+                || triggerPrice <= limitPrice || limitPrice <= 0) {
+            return OrderServiceV2.KiteModificationResult.UNKNOWN;
+        }
+        synchronized (SellLifecycleLockRegistry.lockFor(position)) {
+            String brokerName = "KITE";
+            boolean holding = position.getPositionType() == Position.PositionType.HOLDING;
+            String product = holding ? "CNC" : "MIS";
+            PendingOrder pending = pendingOrderRepository
+                    .findByBrokerAndBrokerOrderId(brokerName, orderId).orElse(null);
+            if (pending == null || pending.getSide() != TradeSide.SELL || !pending.isOpen()
+                    || pending.getFilledQty() != 0 || pending.isCompletionProcessed()) {
+                return OrderServiceV2.KiteModificationResult.UNKNOWN;
+            }
+
+            List<Order> snapshot = orderServiceV2.fetchOrdersSnapshot();
+            if (snapshot == null) return OrderServiceV2.KiteModificationResult.UNKNOWN;
+            Order current = snapshot.stream().filter(java.util.Objects::nonNull)
+                    .filter(order -> orderId.equals(order.getOrderId())).findFirst().orElse(null);
+            if (current == null || !position.getSymbol().equalsIgnoreCase(current.getTradingSymbol())
+                    || !"SELL".equalsIgnoreCase(current.getTransactionType())
+                    || !"SL".equalsIgnoreCase(current.getOrderType())
+                    || !product.equalsIgnoreCase(current.getProduct())
+                    || current.getQuantity() == null || current.getQuantity() != pending.getRequestQty()
+                    || current.getFilledQuantity() == null || current.getFilledQuantity() != 0
+                    || !("OPEN".equalsIgnoreCase(current.getStatus())
+                        || "TRIGGER PENDING".equalsIgnoreCase(current.getStatus())
+                        || "UPDATE".equalsIgnoreCase(current.getStatus()))) {
+                return OrderServiceV2.KiteModificationResult.UNKNOWN;
+            }
+
+            Broker broker = kiteBrokerProvider.getBroker(ExecutionRoute.KITE);
+            if (broker == null) return OrderServiceV2.KiteModificationResult.UNKNOWN;
+            Integer inventory;
+            try {
+                inventory = broker.getNetSellableQuantity(position.getSymbol(), holding);
+            } catch (Exception e) {
+                return OrderServiceV2.KiteModificationResult.UNKNOWN;
+            }
+            if (inventory == null || inventory < 0) return OrderServiceV2.KiteModificationResult.UNKNOWN;
+
+            long localInventory = positionManager.getPositionsForSymbol(position.getSymbol()).values().stream()
+                    .filter(java.util.Objects::nonNull)
+                    .filter(Position::isOpen)
+                    .filter(p -> !p.isExitProcessed())
+                    .filter(p -> brokerName.equalsIgnoreCase(p.getBroker() == null ? "KITE" : p.getBroker()))
+                    .filter(p -> p.getPositionType() == position.getPositionType())
+                    .mapToLong(p -> Math.max(0, p.getTotalQuantity())).sum();
+            if (localInventory != inventory) return OrderServiceV2.KiteModificationResult.UNKNOWN;
+
+            long otherLiveReservations = 0L;
+            for (Order brokerOrder : snapshot) {
+                if (brokerOrder == null || !position.getSymbol().equalsIgnoreCase(brokerOrder.getTradingSymbol())
+                        || !"SELL".equalsIgnoreCase(brokerOrder.getTransactionType())
+                        || !product.equalsIgnoreCase(brokerOrder.getProduct())
+                        || orderId.equals(brokerOrder.getOrderId())) continue;
+                String otherId = brokerOrder.getOrderId();
+                if (otherId == null || brokerOrder.getFilledQuantity() == null
+                        || brokerOrder.getQuantity() == null
+                        || brokerOrder.getFilledQuantity() < 0
+                        || brokerOrder.getFilledQuantity() > brokerOrder.getQuantity()) {
+                    return OrderServiceV2.KiteModificationResult.UNKNOWN;
+                }
+                String status = brokerOrder.getStatus();
+                boolean live = "OPEN".equalsIgnoreCase(status) || "UPDATE".equalsIgnoreCase(status)
+                        || "TRIGGER PENDING".equalsIgnoreCase(status)
+                        || "PARTIALLY FILLED".equalsIgnoreCase(status);
+                if (live) {
+                    PendingOrder other = pendingOrderRepository
+                            .findByBrokerAndBrokerOrderId(brokerName, otherId).orElse(null);
+                    if (other == null || !other.isOpen() || other.getSide() != TradeSide.SELL
+                            || other.getRequestQty() != brokerOrder.getQuantity()
+                            || other.getFilledQty() != brokerOrder.getFilledQuantity()
+                            || (other.getFilledQty() > 0 && !other.isCompletionProcessed())) {
+                        return OrderServiceV2.KiteModificationResult.UNKNOWN;
+                    }
+                    otherLiveReservations += Math.max(0,
+                            brokerOrder.getQuantity() - brokerOrder.getFilledQuantity());
+                } else if (!("CANCELLED".equalsIgnoreCase(status)
+                        || "REJECTED".equalsIgnoreCase(status) || "COMPLETE".equalsIgnoreCase(status))) {
+                    return OrderServiceV2.KiteModificationResult.UNKNOWN;
+                }
+            }
+            if ((long) inventory - otherLiveReservations < quantity) {
+                return OrderServiceV2.KiteModificationResult.UNKNOWN;
+            }
+
+            OrderServiceV2.KiteModificationResult result = SellOrderAuthorizationContext.withAuthorization(() ->
+                    orderServiceV2.modifyRoutedStopLossSell(orderId, position.getSymbol(),
+                            triggerPrice, limitPrice, quantity, holding, strategy));
+            if (result == OrderServiceV2.KiteModificationResult.MODIFIED
+                    && pending.getRequestQty() != quantity) {
+                int previousQuantity = pending.getRequestQty();
+                pending.setRequestQty(quantity);
+                try {
+                    pendingOrderRepository.save(pending);
+                } catch (java.io.IOException e) {
+                    pending.setRequestQty(previousQuantity);
+                    return OrderServiceV2.KiteModificationResult.UNKNOWN;
+                }
+            }
+            return result;
+        }
+    }
+
     /**
      * Cancel an exit order and permit replacement only after broker-terminal state
      * AND any cumulative partial fills have been durably applied to the local

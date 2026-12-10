@@ -22,6 +22,12 @@ public class MomentumTrailingState {
     private boolean eodExitRequested;
     private boolean exitOrderIsStopLoss;
     private boolean orderResizeRequired;
+    // Durable broker modification intent; uncertain outcomes block further writes.
+    private String orderActionState = "WORKING";
+    private double pendingTriggerPrice;
+    private double pendingLimitPrice;
+    private int pendingOrderQuantity;
+    private long orderActionStartedAt;
     private double averageBuyPrice;
     private int trackedQuantity;
     private int workingOrderQuantity;

@@ -207,6 +207,121 @@ public class OrderServiceV2 {
     }
 
     /**
+     * Result of an in-place Kite order modification. UNKNOWN is deliberately
+     * distinct from IMPOSSIBLE: network/API ambiguity must never trigger a replacement.
+     */
+    public enum KiteModificationResult { MODIFIED, IMPOSSIBLE, UNKNOWN }
+
+    /**
+     * Modify an existing, router-authorized Kite SELL SL-LIMIT in place.
+     * The same broker order ID and pending-order reservation are retained.
+     * MODIFIED is returned only after a fresh order-book snapshot confirms every
+     * requested field and zero fills. No automatic retry is performed.
+     */
+    public KiteModificationResult modifyRoutedStopLossSell(String orderId, String symbol,
+                                                             double triggerPrice, double limitPrice,
+                                                             int quantity, boolean isHolding,
+                                                             String strategy) {
+        if (!com.satyam.trading2.order.SellOrderAuthorizationContext.isAuthorized()
+                || orderId == null || orderId.trim().isEmpty()
+                || symbol == null || symbol.trim().isEmpty() || quantity <= 0
+                || strategy == null || !Double.isFinite(triggerPrice)
+                || !Double.isFinite(limitPrice) || triggerPrice <= limitPrice || limitPrice <= 0) {
+            return KiteModificationResult.UNKNOWN;
+        }
+        try {
+            OrderRequest sanitized = orderSanitizer.sanitize(OrderRequest.builder()
+                    .symbol(symbol).side(TradeSide.SELL).orderType("SL")
+                    .quantity(quantity).price(limitPrice).triggerPrice(triggerPrice)
+                    .product(isHolding ? "CNC" : "MIS").strategy(strategy).build());
+            if (sanitized == null || sanitized.getQuantity() != quantity
+                    || !"SL".equalsIgnoreCase(sanitized.getOrderType())
+                    || sanitized.getTriggerPrice() == null
+                    || sanitized.getTriggerPrice() <= sanitized.getPrice()) {
+                return KiteModificationResult.UNKNOWN;
+            }
+
+            String body = "order_type=SL&quantity=" + sanitized.getQuantity()
+                    + "&price=" + sanitized.getPrice()
+                    + "&trigger_price=" + sanitized.getTriggerPrice()
+                    + "&validity=DAY";
+            rateLimiter.acquire("modifyOrderSell");
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(kiteConfig.getBaseUrl() + "/orders/regular/" + orderId))
+                    .header("X-Kite-Version", "3")
+                    .header("Authorization", kiteConfig.getAuthHeader())
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .timeout(java.time.Duration.ofSeconds(3))
+                    .PUT(HttpRequest.BodyPublishers.ofString(body))
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteModify] HTTP 429 for orderId=" + orderId
+                        + "; modification outcome is unknown; no retry/replacement.");
+                return KiteModificationResult.UNKNOWN;
+            }
+            JsonNode json = objectMapper.readTree(response.body());
+            boolean successfulHttp = response.statusCode() >= 200 && response.statusCode() < 300;
+            if (!successfulHttp || json == null || !"success".equals(json.path("status").asText())
+                    || !orderId.equals(json.path("data").path("order_id").asText())) {
+                String message = json == null ? "" : json.path("message").asText("");
+                String normalized = message.toLowerCase(Locale.ROOT);
+                boolean clientRejection = response.statusCode() >= 400 && response.statusCode() < 500;
+                if (clientRejection && (normalized.contains("maximum allowed modifications")
+                        || normalized.contains("modification limit")
+                        || normalized.contains("maximum modifications"))) {
+                    return KiteModificationResult.IMPOSSIBLE;
+                }
+                System.err.println("[KiteModify] HTTP " + response.statusCode()
+                        + " rejected/ambiguous modification for " + orderId
+                        + ": " + message + "; keeping existing order and reservation.");
+                return KiteModificationResult.UNKNOWN;
+            }
+
+            rateLimiter.recordSuccessfulResponse();
+            long confirmDeadline = System.currentTimeMillis() + 2000L;
+            do {
+                List<Order> snapshot = fetchOrdersSnapshot();
+                if (snapshot == null) return KiteModificationResult.UNKNOWN;
+                Order confirmed = snapshot.stream().filter(Objects::nonNull)
+                        .filter(order -> orderId.equals(order.getOrderId())).findFirst().orElse(null);
+                if (confirmed == null || confirmed.getFilledQuantity() == null
+                        || confirmed.getFilledQuantity() != 0) {
+                    return KiteModificationResult.UNKNOWN;
+                }
+                boolean identityMatches = "SELL".equalsIgnoreCase(confirmed.getTransactionType())
+                        && "SL".equalsIgnoreCase(confirmed.getOrderType())
+                        && symbol.equalsIgnoreCase(confirmed.getTradingSymbol())
+                        && (isHolding ? "CNC" : "MIS").equalsIgnoreCase(confirmed.getProduct())
+                        && confirmed.getQuantity() != null && confirmed.getQuantity() == quantity;
+                boolean pricesMatch = confirmed.getPrice() != null
+                        && Math.abs(confirmed.getPrice() - sanitized.getPrice()) <= 1.0e-8
+                        && confirmed.getTriggerPrice() != null
+                        && Math.abs(confirmed.getTriggerPrice() - sanitized.getTriggerPrice()) <= 1.0e-8;
+                boolean exchangeWorking = "OPEN".equalsIgnoreCase(confirmed.getStatus())
+                        || "TRIGGER PENDING".equalsIgnoreCase(confirmed.getStatus())
+                        || "UPDATE".equalsIgnoreCase(confirmed.getStatus());
+                if (identityMatches && pricesMatch && exchangeWorking) {
+                    return KiteModificationResult.MODIFIED;
+                }
+                // Kite exposes intermediate MODIFY/VALIDATION pending statuses.
+                // Wait briefly for exchange confirmation; never infer success from
+                // the HTTP acknowledgement alone.
+                if (System.currentTimeMillis() >= confirmDeadline) break;
+                Thread.sleep(200L);
+            } while (System.currentTimeMillis() <= confirmDeadline);
+            System.err.println("[KiteModify] Exchange confirmation timed out for " + orderId
+                    + "; existing reservation retained and replacement blocked.");
+            return KiteModificationResult.UNKNOWN;
+        } catch (Exception e) {
+            System.err.println("[KiteModify] Ambiguous failure modifying " + orderId
+                    + "; keep existing order and reconcile before any further action: " + e.getMessage());
+            return KiteModificationResult.UNKNOWN;
+        }
+    }
+
+    /**
      * Legacy API lacks the position inventory required to reserve SELL quantity.
      * Fail closed; callers must use the Position-aware overload below.
      */
