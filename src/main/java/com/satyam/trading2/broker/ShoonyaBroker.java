@@ -648,17 +648,6 @@ public class ShoonyaBroker extends AbstractRestBroker {
             return;
         }
 
-        OrderRequest req = OrderRequest.builder()
-                .symbol(symbol)
-                .exchange("NSE")
-                .transactionType(TransactionType.SELL)
-                .orderType(OrderType.LIMIT)
-                .quantity(qty)
-                .price(target)
-                .productType(ProductType.INTRADAY)
-                .strategyId(pos.getStrategy())
-                .build();
-
         log.info("[ShoonyaBroker] Recover target: placing SELL {} qty={} @ ₹{}",
                 symbol, qty, String.format("%.2f", target));
         // Route recovery through the same inventory/reservation guard as every
@@ -803,15 +792,12 @@ public class ShoonyaBroker extends AbstractRestBroker {
      * day positions), Holdings carries the settled overnight demat stock that the
      * morning HoldingsTargetSetScheduler must place targets for.
      *
-     * Sellable qty follows Shoonya's documented holding valuation quantity:
-     *   holdqty + brkcolqty + unplgdqty + benqty + max(npoadqty, dpqty) + btstqty
-     *   - usedqty          (usedqty = quantity already sold today)
-     * A POA-free / DP-settled account reports "0" in holdqty and carries the real
-     * quantity in dpqty/npoadqty, so summing only holdqty wrongly drops the holding
-     * (which is why such Shoonya holdings never appeared on the dashboard). A
-     * dually-listed scrip carries multiple exch_tsym entries; the NSE trading symbol
-     * is used since our system is NSE Kite-symbol based. A row with no sellable qty
-     * removes the tracked position.
+     * Sellable qty uses the same formula as getNetSellableQuantity():
+     *   holdqty + unplgdqty + benqty + dpqty + btstqty - usedqty
+     * Collateral (brkcolqty) and npoadqty are not included in this sellable
+     * quantity. A dually-listed scrip carries multiple exch_tsym entries; the
+     * NSE trading symbol is used since our system is NSE Kite-symbol based.
+     * A row with no sellable qty removes the tracked position.
      */
     private void syncHoldingsIntoManager(JsonNode holdResp) {
         for (JsonNode node : holdResp) {
