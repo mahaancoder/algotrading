@@ -448,7 +448,7 @@ public class BrokerOrderRouter {
         Order order = snapshot.stream().filter(java.util.Objects::nonNull)
                 .filter(candidate -> orderId.equals(candidate.getOrderId())).findFirst().orElse(null);
         boolean holding = position.getPositionType() == Position.PositionType.HOLDING;
-        return order != null
+        boolean confirmed = order != null
                 && position.getSymbol().equalsIgnoreCase(order.getTradingSymbol())
                 && "SELL".equalsIgnoreCase(order.getTransactionType())
                 && "SL".equalsIgnoreCase(order.getOrderType())
@@ -460,6 +460,21 @@ public class BrokerOrderRouter {
                 && ("OPEN".equalsIgnoreCase(order.getStatus())
                     || "TRIGGER PENDING".equalsIgnoreCase(order.getStatus())
                     || "UPDATE".equalsIgnoreCase(order.getStatus()));
+        if (!confirmed) return false;
+        PendingOrder pending = pendingOrderRepository
+                .findByBrokerAndBrokerOrderId("KITE", orderId).orElse(null);
+        if (pending == null || pending.getFilledQty() != 0 || !pending.isOpen()) return false;
+        int previousQuantity = pending.getRequestQty();
+        if (previousQuantity != quantity) {
+            pending.setRequestQty(quantity);
+            try {
+                pendingOrderRepository.save(pending);
+            } catch (java.io.IOException e) {
+                pending.setRequestQty(previousQuantity);
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -484,8 +499,7 @@ public class BrokerOrderRouter {
             PendingOrder pending = pendingOrderRepository
                     .findByBrokerAndBrokerOrderId(brokerName, orderId).orElse(null);
             if (pending == null || pending.getSide() != TradeSide.SELL || !pending.isOpen()
-                    || pending.getRequestQty() != quantity || pending.getFilledQty() != 0
-                    || pending.isCompletionProcessed()) {
+                    || pending.getFilledQty() != 0 || pending.isCompletionProcessed()) {
                 return OrderServiceV2.KiteModificationResult.UNKNOWN;
             }
 
@@ -497,7 +511,7 @@ public class BrokerOrderRouter {
                     || !"SELL".equalsIgnoreCase(current.getTransactionType())
                     || !"SL".equalsIgnoreCase(current.getOrderType())
                     || !product.equalsIgnoreCase(current.getProduct())
-                    || current.getQuantity() == null || current.getQuantity() != quantity
+                    || current.getQuantity() == null || current.getQuantity() != pending.getRequestQty()
                     || current.getFilledQuantity() == null || current.getFilledQuantity() != 0
                     || !("OPEN".equalsIgnoreCase(current.getStatus())
                         || "TRIGGER PENDING".equalsIgnoreCase(current.getStatus())
@@ -561,9 +575,21 @@ public class BrokerOrderRouter {
                 return OrderServiceV2.KiteModificationResult.UNKNOWN;
             }
 
-            return SellOrderAuthorizationContext.withAuthorization(() ->
+            OrderServiceV2.KiteModificationResult result = SellOrderAuthorizationContext.withAuthorization(() ->
                     orderServiceV2.modifyRoutedStopLossSell(orderId, position.getSymbol(),
                             triggerPrice, limitPrice, quantity, holding, strategy));
+            if (result == OrderServiceV2.KiteModificationResult.MODIFIED
+                    && pending.getRequestQty() != quantity) {
+                int previousQuantity = pending.getRequestQty();
+                pending.setRequestQty(quantity);
+                try {
+                    pendingOrderRepository.save(pending);
+                } catch (java.io.IOException e) {
+                    pending.setRequestQty(previousQuantity);
+                    return OrderServiceV2.KiteModificationResult.UNKNOWN;
+                }
+            }
+            return result;
         }
     }
 
