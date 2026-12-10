@@ -17,6 +17,7 @@ import com.satyam.trading2.datamodel.Position;
 import com.satyam.trading2.datamodel.TradeSide;
 import com.satyam.trading2.domain.service.PositionManager;
 import com.satyam.trading2.order.PendingOrderRepository;
+import com.satyam.trading2.order.BrokerOrderRouter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,6 +56,7 @@ public class ShoonyaBroker extends AbstractRestBroker {
     private final ShoonyaConfig shoonyaConfig;
     private final BrokerOrderEventProcessor brokerOrderEventProcessor;
     private final PositionManager positionManager;
+    private final BrokerOrderRouter brokerOrderRouter;
 
     // Field-injected (no cycle: PendingOrderRepository has no broker deps) so the
     // reconcile safety net can persist the recovered target SELL for fill matching.
@@ -592,6 +594,12 @@ public class ShoonyaBroker extends AbstractRestBroker {
     // ─────────────────────────────────────────────────────────────────────
 
     private void ensureTargetSellsForOpenPositions(JsonNode orderBook) {
+        // A missing/failed order-book response is not evidence that no SELLs
+        // are live. Do not run recovery unless the broker supplied a valid snapshot.
+        if (orderBook == null || !orderBook.isArray()) {
+            log.warn("[ShoonyaBroker] Skipping MIS target recovery: broker order book is unavailable or malformed.");
+            return;
+        }
         try {
             Set<String> symbolsWithOpenSell = new HashSet<>();
             if (orderBook != null && orderBook.isArray()) {
@@ -648,15 +656,19 @@ public class ShoonyaBroker extends AbstractRestBroker {
 
         log.info("[ShoonyaBroker] Recover target: placing SELL {} qty={} @ ₹{}",
                 symbol, qty, String.format("%.2f", target));
-        BrokerOrderResponse resp = placeOrder(req);
-        if (resp != null && resp.isAccepted() && resp.getBrokerOrderId() != null) {
-            String orderId = resp.getBrokerOrderId();
+        // Route recovery through the same inventory/reservation guard as every
+        // other SELL. Direct broker.placeOrder() bypasses broker-confirmed inventory
+        // and is rejected by the broker's SELL authorization boundary.
+        String recoveredOrderId = brokerOrderRouter.placeLimitSell(
+                pos, symbol, target, qty, false, pos.getStrategy());
+        if (recoveredOrderId != null) {
+            String orderId = recoveredOrderId;
             pos.setTargetOrderId(orderId);
             pos.setTargetPlaced(true);
             positionManager.updatePosition(pos);
             try {
-                PendingOrder po = pendingOrderRepository.create(orderId, symbol, TradeSide.SELL,
-                        pos.getStrategy(), qty, target, false, "SHOONYA", ExecutionRoute.SHOONYA, null);
+                PendingOrder po = brokerOrderRouter.createSellPending(
+                        pos, orderId, symbol, pos.getStrategy(), qty, target, false);
                 pendingOrderRepository.save(po);
             } catch (Exception e) {
                 log.warn("[ShoonyaBroker] Recover target: PendingOrder persist failed for {}: {}",
@@ -664,8 +676,8 @@ public class ShoonyaBroker extends AbstractRestBroker {
             }
             log.info("[ShoonyaBroker] Recover target: SELL placed for {} id={}", symbol, orderId);
         } else {
-            log.warn("[ShoonyaBroker] Recover target: SELL REJECTED for {} ({})",
-                    symbol, resp != null ? resp.getRejectionReason() : "null response");
+            log.warn("[ShoonyaBroker] Recover target: SELL not placed for {}. Broker inventory, live SELL reservations, or order authorization did not permit recovery.",
+                    symbol);
         }
     }
 
