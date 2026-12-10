@@ -1091,6 +1091,10 @@ public class MomentumTrailingExitService {
                 state.setWorkingLimitPrice(prices.limit);
                 state.setWorkingOrderQuantity(quantity);
                 state.setOrderResizeRequired(false);
+                state.setOrderActionState("WORKING");
+                state.setPendingTriggerPrice(0);
+                state.setPendingLimitPrice(0);
+                state.setPendingOrderQuantity(0);
                 state.setLastOrderActionAt(System.currentTimeMillis());
                 state.setPhase(state.isExitTriggered() ? "EXIT_TRIGGERED" : "ACTIVE");
                 stateRepository.save(state);
@@ -1253,6 +1257,10 @@ public class MomentumTrailingExitService {
                 state.setWorkingTriggerPrice(0);
                 state.setWorkingLimitPrice(0);
                 state.setWorkingOrderQuantity(0);
+                state.setOrderActionState("REPLACE_PENDING");
+                state.setPendingTriggerPrice(0);
+                state.setPendingLimitPrice(0);
+                state.setPendingOrderQuantity(0);
                 state.setLastOrderActionAt(System.currentTimeMillis());
                 stateRepository.save(state);
             }
