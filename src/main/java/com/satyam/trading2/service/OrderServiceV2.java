@@ -261,23 +261,20 @@ public class OrderServiceV2 {
                         + "; modification outcome is unknown; no retry/replacement.");
                 return KiteModificationResult.UNKNOWN;
             }
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                System.err.println("[KiteModify] HTTP " + response.statusCode()
-                        + " for orderId=" + orderId + "; outcome is not treated as impossible.");
-                return KiteModificationResult.UNKNOWN;
-            }
-
             JsonNode json = objectMapper.readTree(response.body());
-            if (json == null || !"success".equals(json.path("status").asText())
+            boolean successfulHttp = response.statusCode() >= 200 && response.statusCode() < 300;
+            if (!successfulHttp || json == null || !"success".equals(json.path("status").asText())
                     || !orderId.equals(json.path("data").path("order_id").asText())) {
                 String message = json == null ? "" : json.path("message").asText("");
                 String normalized = message.toLowerCase(Locale.ROOT);
-                if (normalized.contains("maximum allowed modifications")
+                boolean clientRejection = response.statusCode() >= 400 && response.statusCode() < 500;
+                if (clientRejection && (normalized.contains("maximum allowed modifications")
                         || normalized.contains("modification limit")
-                        || normalized.contains("maximum modifications")) {
+                        || normalized.contains("maximum modifications"))) {
                     return KiteModificationResult.IMPOSSIBLE;
                 }
-                System.err.println("[KiteModify] Rejected/ambiguous modification for " + orderId
+                System.err.println("[KiteModify] HTTP " + response.statusCode()
+                        + " rejected/ambiguous modification for " + orderId
                         + ": " + message + "; keeping existing order and reservation.");
                 return KiteModificationResult.UNKNOWN;
             }
