@@ -21,6 +21,7 @@ import com.satyam.trading2.order.BrokerOrderRouter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
@@ -56,7 +57,11 @@ public class ShoonyaBroker extends AbstractRestBroker {
     private final ShoonyaConfig shoonyaConfig;
     private final BrokerOrderEventProcessor brokerOrderEventProcessor;
     private final PositionManager positionManager;
-    private final BrokerOrderRouter brokerOrderRouter;
+    // Lazy field injection avoids a startup cycle: BrokerRouter is built from
+    // all Broker beans, including this ShoonyaBroker instance.
+    @Autowired
+    @Lazy
+    private BrokerOrderRouter brokerOrderRouter;
 
     // Field-injected (no cycle: PendingOrderRepository has no broker deps) so the
     // reconcile safety net can persist the recovered target SELL for fill matching.
