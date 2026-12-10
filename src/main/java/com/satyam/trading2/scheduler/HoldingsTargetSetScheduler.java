@@ -15,6 +15,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -28,76 +30,93 @@ public class HoldingsTargetSetScheduler {
     private final DipAccumulatorService dipAccumulatorService;
     private final com.satyam.trading2.service.KillSwitchService killSwitchService;
     private final BrokerOrderRouter brokerOrderRouter;
+    private final com.satyam.trading2.service.ReconciliationService reconciliationService;
 
+
+    private volatile boolean morningRecoveryRequired;
 
     /**
-     * First run at 9:05 AM with 1% target
+     * First morning target pass. Reconcile the complete broker snapshot before
+     * attempting any SELL so the router never sees a half-restored local book.
      */
     @Scheduled(cron = "0 05 9 * * MON-FRI")
-    public void morningHoldingCheck_905() throws Exception {
-        System.out.println("🕐 [9:05 AM] Running Holdings Target Set with 1.0% target");
-        morningHoldingCheckWithTarget(1.003); // 0.3% target
+    public void morningHoldingCheck_905() {
+        System.out.println("🕐 [9:05 AM] Running Kite holdings reconciliation and target placement");
+        morningRecoveryRequired = !morningHoldingCheckWithTarget(1.003);
     }
 
     /**
-     * Common method to check holdings and set targets with specified multiplier
+     * If the first pass could not establish a complete broker/local view or
+     * some target placements were refused, retry twice during the morning window.
+     * Each retry re-reads authoritative broker state; it never relaxes SELL guards.
      */
-    private void morningHoldingCheckWithTarget(double targetMultiplier) throws Exception {
+    @Scheduled(cron = "0 10,15 9 * * MON-FRI")
+    public void recoverMorningHoldingTargets() {
+        if (!morningRecoveryRequired) {
+            return;
+        }
+        System.out.println("🔄 [HoldingsTargetSetScheduler] Retrying incomplete morning holdings target pass");
+        morningRecoveryRequired = !morningHoldingCheckWithTarget(1.003);
+    }
 
-        // 🛑 KILL SWITCH CHECK
+    /**
+     * A successful full Kite reconciliation is a prerequisite for any 9:05
+     * holdings SELL. The second holdings read supplies the exact symbol set for
+     * this pass; local quantities/strategy allocations come from the completed
+     * reconciliation rather than being partially rebuilt one symbol at a time.
+     *
+     * @return true when the snapshot is authoritative and every eligible holding
+     *         already has, or successfully receives, its target SELL.
+     */
+    private boolean morningHoldingCheckWithTarget(double targetMultiplier) {
         if (killSwitchService.isActive()) {
             System.out.println("🛑 [HoldingsTargetSetScheduler] Skipped - Kill switch is ACTIVE");
-            return;
+            return true;
         }
 
-        // Fetch fresh Kite holdings; this is the only supported broker holdings source.
+        if (!reconciliationService.syncBrokerPositions(false)) {
+            System.err.println("🛑 [HoldingsTargetSetScheduler] Kite MIS + CNC + order-book reconciliation incomplete; no holding SELLs will be attempted.");
+            return false;
+        }
+
         List<Position> brokerHoldings = orderServiceV2.getHoldings();
         if (brokerHoldings == null) {
-            System.err.println("🛑 [HoldingsTargetSetScheduler] Kite holdings snapshot unavailable/incomplete; skipping the entire 9:05 target pass.");
-            return;
+            System.err.println("🛑 [HoldingsTargetSetScheduler] Kite holdings snapshot unavailable after reconciliation; no holding SELLs will be attempted.");
+            return false;
         }
 
-        // Process each KITE holding from the broker
+        Set<String> brokerHoldingSymbols = new HashSet<>();
         for (Position brokerHolding : brokerHoldings) {
-            String symbol = brokerHolding.getSymbol();
-
-            // Reconcile with existing in-memory KITE position to get strategy and metadata
-            Position existingPosition = findExistingHolding(symbol, brokerHolding.getBroker());
-
-            // Use existing position if found, otherwise use broker holding with default strategy
-            Position holding = existingPosition != null ? existingPosition : brokerHolding;
-
-            // Update quantity and average price from broker (source of truth)
-            holding.setTotalQuantity(brokerHolding.getTotalQuantity());
-            holding.setAveragePrice(brokerHolding.getAveragePrice());
-
-            // ===== PRESERVE METADATA: If using broker holding, preserve entryType that was enriched in OrderServiceV2 =====
-            if ((holding.getEntryType() == null
-                    || holding.getEntryType() == com.satyam.trading2.datamodel.EntryType.UNKNOWN)
-                    && brokerHolding.getEntryType() != null
-                    && brokerHolding.getEntryType() != com.satyam.trading2.datamodel.EntryType.UNKNOWN) {
-                // Restore missing attribution without overwriting a known entry type.
-                holding.setEntryType(brokerHolding.getEntryType());
-                holding.setConvertedToHolding(brokerHolding.isConvertedToHolding());
-                holding.setConversionTime(brokerHolding.getConversionTime());
+            if (brokerHolding != null && brokerHolding.getSymbol() != null
+                    && brokerHolding.getTotalQuantity() > 0) {
+                brokerHoldingSymbols.add(brokerHolding.getSymbol().trim().toUpperCase(java.util.Locale.ROOT));
             }
-            if (holding.getEntryType() == null) {
-                holding.setEntryType(com.satyam.trading2.datamodel.EntryType.UNKNOWN);
-            }
-
-            // Update in position manager
-            positionManager.addPosition(holding);
-
-            // Place target order with specified multiplier
-            placeTargetForHolding(holding, targetMultiplier);
         }
-    }
 
-    /**
-     * Find the Kite holding in PositionManager by symbol and broker identity.
-     */
-    private Position findExistingHolding(String symbol, String broker) {
-        return positionManager.findHoldingBySymbolAndBroker(symbol, broker);
+        // Reconciliation has already restored all strategy allocations and applied
+        // broker-confirmed quantities. Do not overwrite one strategy allocation
+        // with an aggregate broker quantity when multiple strategies own a symbol.
+        boolean allTargetsReady = true;
+        for (Position holding : positionManager.getAllHoldings()) {
+            if (holding == null || holding.getSymbol() == null
+                    || !(holding.getBroker() == null || "KITE".equalsIgnoreCase(holding.getBroker()))
+                    || !holding.isOpen() || holding.isExitProcessed()
+                    || holding.getTotalQuantity() <= 0
+                    || !brokerHoldingSymbols.contains(
+                            holding.getSymbol().trim().toUpperCase(java.util.Locale.ROOT))) {
+                continue;
+            }
+
+            // A live/reconciled target already protects this allocation.
+            if (holding.isTargetPlaced() && holding.getTargetOrderId() != null) {
+                continue;
+            }
+
+            if (!placeTargetForHolding(holding, targetMultiplier)) {
+                allTargetsReady = false;
+            }
+        }
+        return allTargetsReady;
     }
 
     /**
@@ -110,62 +129,54 @@ public class HoldingsTargetSetScheduler {
     /**
      * Place target order for a holding with custom target multiplier
      */
-    private void placeTargetForHolding(Position holding, double targetMultiplier) {
+    private boolean placeTargetForHolding(Position holding, double targetMultiplier) {
         try {
             synchronized (SellLifecycleLockRegistry.lockFor(holding)) {
-            // If primary target already exists, cancel it first to place new one
+                if (!holding.isOpen() || holding.isExitProcessed() || holding.getTotalQuantity() <= 0) {
+                    return true;
+                }
+                if (holding.isTargetPlaced() && holding.getTargetOrderId() != null) {
+                    return true;
+                }
 
-            double target = holding.getAveragePrice() * targetMultiplier;
-            double targetPercent = (targetMultiplier - 1.0) * 100;
+                double target = holding.getAveragePrice() * targetMultiplier;
+                if (!com.satyam.trading2.helpers.CircuitLimitChecker
+                        .isSpecificTargetWithinCircuitLimits(holding.getSymbol(), target)) {
+                    System.out.println("❌ [HoldingsTargetSetScheduler] SKIPPED placing target for "
+                            + holding.getSymbol() + " - target would hit upper circuit limit. Target: ₹"
+                            + String.format("%.2f", target));
+                    return false;
+                }
 
-            // ===== CIRCUIT LIMIT CHECK =====
-            if (!com.satyam.trading2.helpers.CircuitLimitChecker.isSpecificTargetWithinCircuitLimits(holding.getSymbol(), target)) {
-                System.out.println("❌ [HoldingsTargetSetScheduler] SKIPPED placing target for " + holding.getSymbol() +
-                                 " - target would hit upper circuit limit. Target: ₹" + String.format("%.2f", target));
-                return;
-            }
-            Thread.sleep(100);
-            // All holdings are Kite-owned; the Kite order router preserves target deduplication.
-            String orderId = brokerOrderRouter.placeTargetSell(
-                    holding,
-                    holding.getSymbol(),
-                    target,
-                    holding.getTotalQuantity(),
-                    null,
-                    true, // isHolding = true
-                    holding.getStrategy()
-            );
+                Thread.sleep(100);
+                String orderId = brokerOrderRouter.placeTargetSell(
+                        holding, holding.getSymbol(), target, holding.getTotalQuantity(),
+                        null, true, holding.getStrategy());
 
-            // ✅ FIX: Add target order to PendingOrderRepository so webhooks can be processed
-            if (orderId != null) {
-                // Persist the Kite broker order so its fill event is matched safely.
+                if (orderId == null) {
+                    System.err.println("🛑 [HoldingsTargetSetScheduler] Target SELL was not accepted for "
+                            + holding.getSymbol() + "; retaining local inventory and scheduling a later recovery pass.");
+                    return false;
+                }
+
                 PendingOrder po = brokerOrderRouter.createSellPending(
-                        holding,
-                        orderId,
-                        holding.getSymbol(),
-                        holding.getStrategy(),
-                        holding.getTotalQuantity(),
-                        target,
-                        true // isHolding = true
-                );
+                        holding, orderId, holding.getSymbol(), holding.getStrategy(),
+                        holding.getTotalQuantity(), target, true);
                 pendingOrderRepository.save(po);
 
-                // Update the holding object
                 holding.setTargetOrderId(orderId);
                 holding.setTargetPlaced(true);
-
-                // ✅ CRITICAL: Update the Position in PositionManager
                 positionManager.updatePosition(holding);
-
                 dipAccumulatorService.remove(holding.getSymbol(), holding.getStrategy());
 
-                System.out.println("✅ [HoldingsTargetSetScheduler] Target placed successfully for " + holding.getSymbol() +
-                                 " with orderId: " + orderId);
-            }
+                System.out.println("✅ [HoldingsTargetSetScheduler] Target placed successfully for "
+                        + holding.getSymbol() + " with orderId: " + orderId);
+                return true;
             }
         } catch (Exception e) {
-            System.out.println("❌ [HoldingsTargetSetScheduler] Exception placing target for " + holding.getSymbol() +
-                             ": " + e.getMessage());
+            System.err.println("❌ [HoldingsTargetSetScheduler] Exception placing target for "
+                    + holding.getSymbol() + ": " + e.getMessage());
+            return false;
         }
     }
 
