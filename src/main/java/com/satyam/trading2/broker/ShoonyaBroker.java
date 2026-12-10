@@ -356,16 +356,17 @@ public class ShoonyaBroker extends AbstractRestBroker {
                     if ("Not_Ok".equalsIgnoreCase(textOr(row, "stat", "Ok"))) return null;
                     String tsym = nseTradingSymbol(row.get("exch_tsym"));
                     if (tsym == null || !symbol.equalsIgnoreCase(fromShoonyaSymbol(tsym))) continue;
+                    // Only fields participating in Shoonya's sellable-quantity
+                    // formula are mandatory. npoadqty and brkcolqty are valuation /
+                    // collateral fields and may be absent from a valid Holdings row.
                     int holdQty = strictInt(row, "holdqty");
                     int dpQty = strictInt(row, "dpqty");
-                    int npoadQty = strictInt(row, "npoadqty");
                     int benQty = strictInt(row, "benqty");
                     int unplgdQty = strictInt(row, "unplgdqty");
-                    int brkcolQty = strictInt(row, "brkcolqty");
                     int btstQty = strictInt(row, "btstqty");
                     int usedQty = strictInt(row, "usedqty");
-                    if (holdQty < 0 || dpQty < 0 || npoadQty < 0 || benQty < 0
-                            || unplgdQty < 0 || brkcolQty < 0 || btstQty < 0 || usedQty < 0) return null;
+                    if (holdQty < 0 || dpQty < 0 || benQty < 0
+                            || unplgdQty < 0 || btstQty < 0 || usedQty < 0) return null;
                     // Shoonya's documented salable quantity is:
                     // btstqty + holdqty + unplgdqty + benqty + dpqty - usedqty.
                     // Do not include brkcolqty (collateral is not directly sellable)
@@ -804,17 +805,18 @@ public class ShoonyaBroker extends AbstractRestBroker {
                 if (tsym == null) continue;
 
                 String symbol = fromShoonyaSymbol(tsym);
+                // Require only the quantity fields used by the broker's
+                // documented sellable formula. npoadqty and brkcolqty are not
+                // sellable components and are not required to authorize a SELL.
                 int holdQty = strictInt(node, "holdqty");
                 int dpQty = strictInt(node, "dpqty");
-                int npoadQty = strictInt(node, "npoadqty");
                 int benQty = strictInt(node, "benqty");
                 int unplgdQty = strictInt(node, "unplgdqty");
-                int brkcolQty = strictInt(node, "brkcolqty");
                 int btstQty = strictInt(node, "btstqty");
                 int usedQty = strictInt(node, "usedqty");
-                if (holdQty < 0 || dpQty < 0 || npoadQty < 0 || benQty < 0
-                        || unplgdQty < 0 || brkcolQty < 0 || btstQty < 0 || usedQty < 0) {
-                    log.warn("[ShoonyaBroker] Skipping malformed holding row for {}; sellable inventory fields are incomplete",
+                if (holdQty < 0 || dpQty < 0 || benQty < 0
+                        || unplgdQty < 0 || btstQty < 0 || usedQty < 0) {
+                    log.error("[ShoonyaBroker] Cannot reconcile holding {}: required sellable quantity fields are missing/invalid; retaining existing local holding",
                             symbol);
                     continue;
                 }
