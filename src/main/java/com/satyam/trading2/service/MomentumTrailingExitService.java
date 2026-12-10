@@ -869,7 +869,8 @@ public class MomentumTrailingExitService {
                 || (state.getWorkingTriggerPrice() > 0
                     && state.getDesiredTriggerPrice() > state.getWorkingTriggerPrice()
                         + tickSize(position.getSymbol()) / 2.0);
-        if (!quantityResizeRequired && priceChangeRequired && state.isExitOrderIsStopLoss()
+        boolean stopOrderChangeRequired = quantityResizeRequired || priceChangeRequired;
+        if (stopOrderChangeRequired && state.isExitOrderIsStopLoss()
                 && !"REPLACE_PENDING".equals(state.getOrderActionState())) {
             PricePair desired = stopPrices(position.getSymbol(), state.getDesiredTriggerPrice(),
                     state.getDesiredLimitPrice(), breakEven);
@@ -914,7 +915,7 @@ public class MomentumTrailingExitService {
             // Only a definitive Kite modification-limit rejection permits fallback.
             state.setOrderActionState("REPLACE_PENDING");
             stateRepository.save(state);
-        } else if (!quantityResizeRequired && !priceChangeRequired) {
+        } else if (!stopOrderChangeRequired) {
             return;
         }
 
