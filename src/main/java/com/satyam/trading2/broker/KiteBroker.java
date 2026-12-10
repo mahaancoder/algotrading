@@ -101,11 +101,10 @@ public class KiteBroker implements Broker {
 
     @Override
     public void modifyOrder(String brokerOrderId, OrderRequest request) {
-        // Kite has no direct modify in OrderServiceV2; cancel + re-place is the existing pattern
-        // (updateTargetOrder does cancel+replace internally). For now, delegate to cancel.
-        // Full modify support can be added when needed.
-        log.warn("[KiteBroker] modifyOrder called for {} — falling back to cancel (no direct modify yet)", brokerOrderId);
-        orderServiceV2.cancelOrder(brokerOrderId);
+        // Generic broker callers do not carry the Position-aware SELL reservation
+        // required for safe modification. Never turn a modify request into a cancel.
+        throw new UnsupportedOperationException(
+                "Kite SELL modifications must be routed through BrokerOrderRouter.modifyStopLossSell");
     }
 
     @Override
