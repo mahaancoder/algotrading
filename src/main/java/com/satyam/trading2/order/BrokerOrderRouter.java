@@ -438,6 +438,30 @@ public class BrokerOrderRouter {
         }
     }
 
+    /** Read-only restart/timeout recovery for a previously submitted SL modification. */
+    public boolean isStopLossModificationConfirmed(Position position, String orderId,
+                                                    double triggerPrice, double limitPrice,
+                                                    int quantity) {
+        if (position == null || orderId == null || !isKite(position)) return false;
+        List<Order> snapshot = orderServiceV2.fetchOrdersSnapshot();
+        if (snapshot == null) return false;
+        Order order = snapshot.stream().filter(java.util.Objects::nonNull)
+                .filter(candidate -> orderId.equals(candidate.getOrderId())).findFirst().orElse(null);
+        boolean holding = position.getPositionType() == Position.PositionType.HOLDING;
+        return order != null
+                && position.getSymbol().equalsIgnoreCase(order.getTradingSymbol())
+                && "SELL".equalsIgnoreCase(order.getTransactionType())
+                && "SL".equalsIgnoreCase(order.getOrderType())
+                && (holding ? "CNC" : "MIS").equalsIgnoreCase(order.getProduct())
+                && order.getFilledQuantity() != null && order.getFilledQuantity() == 0
+                && order.getQuantity() != null && order.getQuantity() == quantity
+                && order.getPrice() != null && Math.abs(order.getPrice() - limitPrice) <= 1.0e-8
+                && order.getTriggerPrice() != null && Math.abs(order.getTriggerPrice() - triggerPrice) <= 1.0e-8
+                && ("OPEN".equalsIgnoreCase(order.getStatus())
+                    || "TRIGGER PENDING".equalsIgnoreCase(order.getStatus())
+                    || "UPDATE".equalsIgnoreCase(order.getStatus()));
+    }
+
     /**
      * Modify a live Kite protective SL-LIMIT without releasing its SELL reservation.
      * The existing order must be unfilled and its quantity must remain unchanged.
