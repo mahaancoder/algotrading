@@ -105,6 +105,8 @@ public class RateLimiter {
     }
 
     private void waitFor(long millis, String apiName, String reason) {
+        log.info("[RATE-OBS] KITE_REQUEST_THROTTLED waitMs={} endpoint={} reason={} thread={}",
+                millis, apiName, reason, Thread.currentThread().getName());
         log.debug("[KiteRateLimiter] waitMs={} endpoint={} bucketReason={}", millis, apiName, reason);
         try { wait(millis); }
         catch (InterruptedException e) {
