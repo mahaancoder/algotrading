@@ -24,7 +24,7 @@ public class StockSelectionService {
     private final MomentumTradingStateService stateService;
     private final Map<String, Double> prevCloseMap = new ConcurrentHashMap<>();
     private static final Map<String, Double> ltpMap = new ConcurrentHashMap<>();
-    private static final AtomicLong FIRST_LIVE_PRICE_EPOCH_MS = new AtomicLong(0L);
+    private static final AtomicLong FIRST_MARKET_LTP_EPOCH_MS = new AtomicLong(0L);
     private static volatile LocalDate firstLivePriceDate = LocalDate.now(ZONE);
 
     // Immutable snapshots are replaced atomically after each calculation.
@@ -203,21 +203,25 @@ public class StockSelectionService {
             if (!today.equals(firstLivePriceDate)) {
                 synchronized (StockSelectionService.class) {
                     if (!today.equals(firstLivePriceDate)) {
-                        FIRST_LIVE_PRICE_EPOCH_MS.set(0L);
+                        FIRST_MARKET_LTP_EPOCH_MS.set(0L);
                         firstLivePriceDate = today;
                     }
                 }
             }
-            long now = System.currentTimeMillis();
-            if (FIRST_LIVE_PRICE_EPOCH_MS.compareAndSet(0L, now)) {
-                log.info("[BUY-OBS] FIRST_VALID_LIVE_PRICE symbol={} ltp={} epochMs={} thread={}",
-                        symbol, ltp, now, Thread.currentThread().getName());
+            LocalTime marketTime = LocalTime.now(ZONE);
+            if (!marketTime.isBefore(LocalTime.of(9, 15))
+                    && marketTime.isBefore(LocalTime.of(15, 31))) {
+                long now = System.currentTimeMillis();
+                if (FIRST_MARKET_LTP_EPOCH_MS.compareAndSet(0L, now)) {
+                    log.info("[BUY-OBS] FIRST_MARKET_SESSION_LTP symbol={} ltp={} epochMs={} marketTime={} thread={}",
+                            symbol, ltp, now, marketTime, Thread.currentThread().getName());
+                }
             }
         }
     }
 
-    public static long getFirstLivePriceEpochMs() {
-        return FIRST_LIVE_PRICE_EPOCH_MS.get();
+    public static long getFirstMarketLtpEpochMs() {
+        return FIRST_MARKET_LTP_EPOCH_MS.get();
     }
 
     public double getLatestPrice(String symbol) {
