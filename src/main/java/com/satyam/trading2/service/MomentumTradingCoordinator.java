@@ -146,6 +146,7 @@ public class MomentumTradingCoordinator {
 
         List<ExecutionTask> tasks = new ArrayList<>();
         Set<String> considered = new LinkedHashSet<>();
+        Map<String, Integer> preflightSkipReasons = new LinkedHashMap<>();
         int skipped = 0;
 
         synchronized (batchLock) {
@@ -176,40 +177,47 @@ public class MomentumTradingCoordinator {
 
             for (Candidate candidate : candidates) {
                 if (candidate == null || candidate.symbol == null) {
+                    preflightSkipReasons.merge("INVALID_CANDIDATE", 1, Integer::sum);
                     skipped++;
                     continue;
                 }
 
                 String symbol = candidate.symbol.trim().toUpperCase(Locale.ROOT);
                 if (!considered.add(symbol)) {
+                    preflightSkipReasons.merge("DUPLICATE_CANDIDATE", 1, Integer::sum);
                     skipped++;
                     continue;
                 }
 
                 if (blacklist.contains(symbol) || reserved.contains(symbol)
                         || selectedToday.contains(symbol)) {
+                    preflightSkipReasons.merge("BLACKLIST_RESERVED_OR_SELECTED", 1, Integer::sum);
                     skipped++;
                     continue;
                 }
                 if (hasOpenPosition(symbol)) {
                     state.markSelectedToday(symbol);
+                    preflightSkipReasons.merge("OPEN_POSITION", 1, Integer::sum);
                     skipped++;
                     continue;
                 }
                 if (pendingBuySymbols.contains(symbol)) {
                     state.markSelectedToday(symbol);
+                    preflightSkipReasons.merge("PENDING_BUY", 1, Integer::sum);
                     skipped++;
                     continue;
                 }
 
                 double ltp = selection.getLatestPrice(symbol);
                 if (!Double.isFinite(ltp) || ltp <= 0) {
+                    preflightSkipReasons.merge("INVALID_LTP", 1, Integer::sum);
                     skipped++;
                     continue;
                 }
 
                 int quantity = (int) Math.floor(budget / ltp);
                 if (quantity <= 0) {
+                    preflightSkipReasons.merge("ZERO_QUANTITY", 1, Integer::sum);
                     skipped++;
                     continue;
                 }
@@ -217,6 +225,7 @@ public class MomentumTradingCoordinator {
                 // This is the final atomic guard against another batch/thread
                 // reserving the same symbol after the snapshots above.
                 if (!state.tryReserveSymbol(symbol)) {
+                    preflightSkipReasons.merge("RESERVATION_CONFLICT", 1, Integer::sum);
                     skipped++;
                     continue;
                 }
@@ -230,9 +239,9 @@ public class MomentumTradingCoordinator {
         }
 
         long preflightEndEpochMs = System.currentTimeMillis();
-        log.info("[BUY-OBS] PREFLIGHT_COMPLETED executionId={} durationMs={} candidates={} considered={} tasksReserved={} skipped={} thread={}",
+        log.info("[BUY-OBS] PREFLIGHT_COMPLETED executionId={} durationMs={} candidates={} considered={} tasksReserved={} skipped={} skipReasons={} thread={}",
                 executionId, preflightEndEpochMs - preflightStartEpochMs, candidates.size(),
-                considered.size(), tasks.size(), skipped, Thread.currentThread().getName());
+                considered.size(), tasks.size(), skipped, preflightSkipReasons, Thread.currentThread().getName());
 
         List<CompletableFuture<ExecutionResult>> futures = new ArrayList<>(tasks.size());
         for (ExecutionTask task : tasks) {
