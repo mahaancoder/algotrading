@@ -295,7 +295,7 @@ public class MomentumTradingCoordinator {
             long executionStartEpochMs = System.currentTimeMillis();
             log.info("[BUY-OBS] ORDER_EXECUTION_ENTERED executionId={} symbol={} workerToExecutionMs={}",
                     executionId, task.symbol, executionStartEpochMs - workerStartEpochMs);
-            String orderId = execution.execute(signal);
+            String orderId = execution.execute(signal, executionId);
             long executionEndEpochMs = System.currentTimeMillis();
             if (orderId == null) {
                 log.info("[BUY-OBS] ORDER_EXECUTION_RETURNED executionId={} symbol={} accepted=false durationMs={}",
