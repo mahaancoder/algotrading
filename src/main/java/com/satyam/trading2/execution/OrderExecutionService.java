@@ -84,9 +84,24 @@ public class OrderExecutionService {
     public String execute(TradeSignal signal) throws Exception {
         String symbol = signal.getSymbol();
         String strategy = signal.getStrategyName();
+        long receivedEpochMs = System.currentTimeMillis();
 
         synchronized (getSymbolStrategyLock(symbol, strategy)) {
-            return executeBuy(signal);
+            long lockAcquiredEpochMs = System.currentTimeMillis();
+            log.info("[BUY-OBS] EXECUTION_LOCK_ACQUIRED symbol={} strategy={} lockWaitMs={} thread={}",
+                    symbol, strategy, lockAcquiredEpochMs - receivedEpochMs, Thread.currentThread().getName());
+            try {
+                String orderId = executeBuy(signal);
+                log.info("[BUY-OBS] EXECUTION_FINISHED symbol={} strategy={} totalDurationMs={} accepted={} orderId={}",
+                        symbol, strategy, System.currentTimeMillis() - lockAcquiredEpochMs,
+                        orderId != null, orderId);
+                return orderId;
+            } catch (Exception failure) {
+                log.error("[BUY-OBS] EXECUTION_FAILED symbol={} strategy={} durationMs={} error={}",
+                        symbol, strategy, System.currentTimeMillis() - lockAcquiredEpochMs,
+                        failure.getMessage(), failure);
+                throw failure;
+            }
         }
     }
 
@@ -95,6 +110,7 @@ public class OrderExecutionService {
     private static final String MIS_ONLY_SUFFIX = "#MIS";
 
     private String executeBuy(TradeSignal signal) throws IOException {
+        long buyPipelineStartEpochMs = System.currentTimeMillis();
         String symbol = signal.getSymbol();
         String strategy = signal.getStrategyName();
         double entry = signal.getEntryPrice();
@@ -241,7 +257,17 @@ public class OrderExecutionService {
                     .build();
 
             // ===== STEP 5: PLACE ORDER VIA BROKER =====
+            long brokerRequestStartEpochMs = System.currentTimeMillis();
+            log.info("[BUY-OBS] KITE_BUY_REQUEST_STARTED symbol={} qty={} product={} pipelineToBrokerMs={} thread={}",
+                    symbol, qty, orderRequest.getProductType(),
+                    brokerRequestStartEpochMs - buyPipelineStartEpochMs, Thread.currentThread().getName());
             BrokerOrderResponse response = broker.placeOrder(orderRequest);
+            long brokerResponseEpochMs = System.currentTimeMillis();
+            log.info("[BUY-OBS] KITE_BUY_RESPONSE symbol={} durationMs={} accepted={} orderId={} rejection={}",
+                    symbol, brokerResponseEpochMs - brokerRequestStartEpochMs,
+                    response != null && response.isAccepted(),
+                    response != null ? response.getBrokerOrderId() : null,
+                    response != null ? response.getRejectionReason() : "null response");
 
             if (response == null || !response.isAccepted() || response.getBrokerOrderId() == null) {
                 riskManager.releaseCapital(strategy, actualCapital, brokerName);
