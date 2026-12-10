@@ -269,6 +269,26 @@ public class HoldingsTargetSetScheduler {
     private void placeTargetForHolding(Position holding, double targetMultiplier) {
         try {
             synchronized (SellLifecycleLockRegistry.lockFor(holding)) {
+            // Before touching an existing order, require a fresh broker snapshot
+            // to match this non-KITE holding. This prevents a late/incomplete
+            // reconciliation from cancelling a valid SELL based on stale local qty.
+            if (!brokerOrderRouter.isKite(holding)) {
+                Broker owner = brokerRouter.getBroker(holding.getExecutionRoute());
+                if (owner == null) {
+                    System.err.println("[HoldingsTargetSetScheduler] Deferring target for "
+                            + holding.getSymbol() + ": owning broker is unavailable.");
+                    return;
+                }
+                Integer brokerSellable = owner.getNetSellableQuantity(holding.getSymbol(), true);
+                if (brokerSellable == null || brokerSellable != holding.getTotalQuantity()) {
+                    System.err.println("[HoldingsTargetSetScheduler] Deferring target for "
+                            + holding.getSymbol() + " via " + owner.getBrokerName()
+                            + ": local qty=" + holding.getTotalQuantity()
+                            + ", broker sellable qty=" + brokerSellable);
+                    return;
+                }
+            }
+
             // If primary target already exists, cancel it first to place new one
             if (holding.getTargetOrderId() != null) {
                 System.out.println("🔄 [HoldingsTargetSetScheduler] Canceling existing target for " + holding.getSymbol() +
