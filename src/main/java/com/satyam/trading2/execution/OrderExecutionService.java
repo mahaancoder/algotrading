@@ -82,11 +82,33 @@ public class OrderExecutionService {
     // ─────────────────────────────────────────────────────────────────────
 
     public String execute(TradeSignal signal) throws Exception {
+        return execute(signal, "direct-" + System.currentTimeMillis());
+    }
+
+    /**
+     * Carries the scheduled BUY cycle ID into the broker boundary so one symbol's
+     * scheduler, executor, preflight, broker request and persistence events can be
+     * correlated in the opening-minute log window.
+     */
+    public String execute(TradeSignal signal, String executionId) throws Exception {
         String symbol = signal.getSymbol();
         String strategy = signal.getStrategyName();
+        long lockRequestedAt = System.currentTimeMillis();
+        log.info("[BUY-EXEC-OBS] EXECUTION_ENTERED executionId={} symbol={} strategy={} entryPrice={} requestedQty={} thread={} epochMs={}",
+                executionId, symbol, strategy, signal.getEntryPrice(), signal.getQuantity(),
+                Thread.currentThread().getName(), lockRequestedAt);
 
         synchronized (getSymbolStrategyLock(symbol, strategy)) {
-            return executeBuy(signal);
+            long lockAcquiredAt = System.currentTimeMillis();
+            log.info("[BUY-EXEC-OBS] SYMBOL_LOCK_ACQUIRED executionId={} symbol={} lockWaitMs={} thread={}",
+                    executionId, symbol, lockAcquiredAt - lockRequestedAt, Thread.currentThread().getName());
+            try {
+                return executeBuy(signal, executionId, lockAcquiredAt);
+            } finally {
+                log.info("[BUY-EXEC-OBS] EXECUTION_FINISHED executionId={} symbol={} lockHeldMs={} thread={}",
+                        executionId, symbol, System.currentTimeMillis() - lockAcquiredAt,
+                        Thread.currentThread().getName());
+            }
         }
     }
 
@@ -94,7 +116,7 @@ public class OrderExecutionService {
     // any existing holding stored under the same strategy key. See MIS-only mode.
     private static final String MIS_ONLY_SUFFIX = "#MIS";
 
-    private String executeBuy(TradeSignal signal) throws IOException {
+    private String executeBuy(TradeSignal signal, String executionId, long executionStartEpochMs) throws IOException {
         String symbol = signal.getSymbol();
         String strategy = signal.getStrategyName();
         double entry = signal.getEntryPrice();
@@ -109,6 +131,10 @@ public class OrderExecutionService {
         // suffix), so per-strategy budgets are preserved.
         boolean misOnly = productToggleService.isMisOnlyMode();
         String positionStrategy = misOnly ? strategy + MIS_ONLY_SUFFIX : strategy;
+
+        long preflightStartEpochMs = System.currentTimeMillis();
+        log.info("[BUY-EXEC-OBS] PREFLIGHT_STARTED executionId={} symbol={} strategy={} broker=KITE qty={} entryPrice={} thread={}",
+                executionId, symbol, positionStrategy, qty, entry, Thread.currentThread().getName());
 
         DipState state = dipAccumulatorService.get(symbol, positionStrategy);
 
@@ -225,6 +251,11 @@ public class OrderExecutionService {
             return null;
         }
 
+        long preflightEndEpochMs = System.currentTimeMillis();
+        log.info("[BUY-EXEC-OBS] PREFLIGHT_PASSED executionId={} symbol={} preflightDurationMs={} capital={} product={} broker=KITE",
+                executionId, symbol, preflightEndEpochMs - preflightStartEpochMs, actualCapital,
+                isHolding ? "CNC" : "MIS");
+
         try {
             // ===== STEP 4: BUILD ORDER REQUEST =====
             EntryType entryType = signal.getEntryType() != null ? signal.getEntryType() : EntryType.UNKNOWN;
@@ -241,15 +272,26 @@ public class OrderExecutionService {
                     .build();
 
             // ===== STEP 5: PLACE ORDER VIA BROKER =====
+            long brokerCallStartEpochMs = System.currentTimeMillis();
+            log.info("[BUY-EXEC-OBS] BROKER_REQUEST_STARTED executionId={} symbol={} broker={} side=BUY product={} qty={} price={} elapsedSinceExecutionMs={} thread={}",
+                    executionId, symbol, brokerName, isHolding ? "CNC" : "MIS", qty, entry,
+                    brokerCallStartEpochMs - executionStartEpochMs, Thread.currentThread().getName());
             BrokerOrderResponse response = broker.placeOrder(orderRequest);
+            long brokerCallEndEpochMs = System.currentTimeMillis();
+            log.info("[BUY-EXEC-OBS] BROKER_RESPONSE_RECEIVED executionId={} symbol={} broker={} durationMs={} accepted={} orderId={} rejectionReason={}",
+                    executionId, symbol, brokerName, brokerCallEndEpochMs - brokerCallStartEpochMs,
+                    response != null && response.isAccepted(),
+                    response == null ? null : response.getBrokerOrderId(),
+                    response == null ? "NULL_RESPONSE" : response.getRejectionReason());
 
             if (response == null || !response.isAccepted() || response.getBrokerOrderId() == null) {
                 riskManager.releaseCapital(strategy, actualCapital, brokerName);
                 riskManager.releaseCapitalForSymbol(symbol, actualCapital);
                 String reason = response != null ? response.getRejectionReason() : "Broker returned null response";
                 // Record every Kite broker rejection so failed submissions remain visible.
-                log.warn("❌ [OrderExecution] {} {} order REJECTED by {} → {}",
-                        strategy, symbol, brokerName, reason);
+                log.warn("[BUY-EXEC-OBS] BROKER_ORDER_REJECTED executionId={} strategy={} symbol={} broker={} reason={} totalSinceExecutionMs={}",
+                        executionId, strategy, symbol, brokerName, reason,
+                        System.currentTimeMillis() - executionStartEpochMs);
                 signalAnalyticsService.recordSignal(signal, false, "Order placement failed - " + reason, actualCapital);
                 return null;
             }
@@ -264,7 +306,12 @@ public class OrderExecutionService {
                     brokerOrderId, symbol, com.satyam.trading2.datamodel.TradeSide.BUY, positionStrategy,
                     qty, entry, isHolding, brokerName, route, null);
             po.setEntryType(entryType);
+            long persistenceStartEpochMs = System.currentTimeMillis();
             pendingOrderRepository.save(po);
+            log.info("[BUY-EXEC-OBS] PENDING_ORDER_PERSISTED executionId={} symbol={} broker={} orderId={} persistenceDurationMs={} totalSinceExecutionMs={}",
+                    executionId, symbol, brokerName, brokerOrderId,
+                    System.currentTimeMillis() - persistenceStartEpochMs,
+                    System.currentTimeMillis() - executionStartEpochMs);
 
             // Confirm exactly what lookup key was stored, so we can compare it against
             // the order_id the broker's WS feed later reports on completion. A mismatch
@@ -291,6 +338,9 @@ public class OrderExecutionService {
             return brokerOrderId;
 
         } catch (Exception e) {
+            log.error("[BUY-EXEC-OBS] EXECUTION_EXCEPTION executionId={} symbol={} broker={} totalSinceExecutionMs={} message={}",
+                    executionId, symbol, brokerName, System.currentTimeMillis() - executionStartEpochMs,
+                    e.getMessage(), e);
             riskManager.releaseCapital(strategy, actualCapital, brokerName);
             riskManager.releaseCapitalForSymbol(symbol, actualCapital);
             signalAnalyticsService.recordSignal(signal, false, "Exception during order placement: " + e.getMessage(), actualCapital);
