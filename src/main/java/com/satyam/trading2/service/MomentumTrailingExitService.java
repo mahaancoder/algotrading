@@ -879,6 +879,11 @@ public class MomentumTrailingExitService {
                         "Tick-size rounding cannot produce a valid SL-LIMIT above the current net break-even. Existing broker order is unchanged.");
                 return;
             }
+            if (ltp + 1.0e-9 < desired.trigger + tickSize(position.getSymbol())) {
+                alert(position, "TRAILING_STOP_MODIFY_TRIGGER_CLEARANCE",
+                        "The revised SELL SL trigger is not at least one valid tick below current LTP. Existing broker order is unchanged until the trigger can be safely modified.");
+                return;
+            }
             state.setOrderActionState("MODIFY_PENDING");
             state.setPendingTriggerPrice(desired.trigger);
             state.setPendingLimitPrice(desired.limit);
