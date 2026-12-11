@@ -564,6 +564,9 @@ public class BrokerOrderRouter {
             return false;
         }
 
+        // Reserve the unfilled remainder of every other locally tracked live SELL.
+        // Filled quantity is already reflected in the broker-confirmed inventory.
+        long reservedByOtherSells = 0L;
         long locallyTrackedSellable = positionManager.getPositionsForSymbol(symbol).values().stream()
                 .filter(java.util.Objects::nonNull)
                 .filter(Position::isOpen)
