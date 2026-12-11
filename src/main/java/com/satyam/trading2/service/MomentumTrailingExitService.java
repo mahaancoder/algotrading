@@ -870,8 +870,9 @@ public class MomentumTrailingExitService {
                         "Kite did not confirm an in-place amendment. The existing order ID is retained; no cancel/replacement was attempted.");
                 return;
             }
-            working.setRequestQty(amendedQuantity);
-            pendingOrderRepository.save(working);
+            // The amendment is price/trigger-only and the router requires the
+            // quantity to match the existing pending-order record. Avoid rewriting
+            // the entire pending-orders CSV for an unchanged quantity.
             state.setWorkingTriggerPrice(amendedPrices.trigger);
             state.setWorkingLimitPrice(amendedPrices.limit);
             state.setWorkingOrderQuantity(amendedQuantity);
