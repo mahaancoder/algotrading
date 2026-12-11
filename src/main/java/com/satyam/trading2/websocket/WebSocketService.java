@@ -21,6 +21,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 
 import static com.satyam.trading2.datamodel.Nifty500Stocks.getInstrumentFromToken;
 
@@ -43,6 +44,59 @@ public class WebSocketService {
     private static final int TRAILING_TICK_QUEUE_CAPACITY = 8192;
     private static final AtomicLong TICK_TASK_SEQUENCE = new AtomicLong();
     private volatile ThreadPoolExecutor trailingTickExecutor;
+
+    // Five-second interval telemetry. Buckets are upper bounds in microseconds.
+    private static final long[] LATENCY_BUCKET_US = {
+            50L, 100L, 250L, 500L, 1_000L, 2_000L, 5_000L, 10_000L,
+            20_000L, 50_000L, 100_000L, 250_000L, 500_000L, 1_000_000L, Long.MAX_VALUE
+    };
+    private final LongAdder acceptedTicks = new LongAdder();
+    private final LongAdder processedTicks = new LongAdder();
+    private final LongAdder workerErrors = new LongAdder();
+    private final LongAdder queueWaitTotalNanos = new LongAdder();
+    private final LongAdder processingTotalNanos = new LongAdder();
+    private final LongAdder enqueueBlockedCount = new LongAdder();
+    private final LongAdder enqueueBlockedTotalNanos = new LongAdder();
+    private final AtomicLong maxQueueWaitNanos = new AtomicLong();
+    private final AtomicLong maxProcessingNanos = new AtomicLong();
+    private final AtomicLong maxEnqueueBlockedNanos = new AtomicLong();
+    private final AtomicLong queueHighWaterMark = new AtomicLong();
+    private final LongAdder[] queueWaitBuckets = createLatencyBuckets();
+    private final LongAdder[] processingBuckets = createLatencyBuckets();
+    private volatile long lastTelemetryNanos = System.nanoTime();
+
+    private static LongAdder[] createLatencyBuckets() {
+        LongAdder[] buckets = new LongAdder[LATENCY_BUCKET_US.length];
+        for (int i = 0; i < buckets.length; i++) buckets[i] = new LongAdder();
+        return buckets;
+    }
+
+    private static void recordLatency(LongAdder[] buckets, long nanos) {
+        long micros = TimeUnit.NANOSECONDS.toMicros(Math.max(0L, nanos));
+        for (int i = 0; i < LATENCY_BUCKET_US.length; i++) {
+            if (micros <= LATENCY_BUCKET_US[i]) {
+                buckets[i].increment();
+                return;
+            }
+        }
+    }
+
+    private static long percentileMicros(LongAdder[] buckets, long count, double percentile) {
+        if (count <= 0L) return 0L;
+        long target = Math.max(1L, (long) Math.ceil(count * percentile));
+        long cumulative = 0L;
+        for (int i = 0; i < buckets.length; i++) {
+            cumulative += buckets[i].sumThenReset();
+            if (cumulative >= target) return LATENCY_BUCKET_US[i];
+        }
+        return LATENCY_BUCKET_US[LATENCY_BUCKET_US.length - 1];
+    }
+
+    private static long drainBucketsCount(LongAdder[] buckets) {
+        long count = 0L;
+        for (LongAdder bucket : buckets) count += bucket.sum();
+        return count;
+    }
 
     @javax.annotation.PostConstruct
     public void startTrailingTickWorker() {
@@ -81,21 +135,77 @@ public class WebSocketService {
         ThreadPoolExecutor executor = trailingTickExecutor;
         if (executor == null || executor.isShutdown()) return;
         long sequence = TICK_TASK_SEQUENCE.incrementAndGet();
+        long enqueueStartedNanos = System.nanoTime();
         executor.execute(() -> {
             long startedAtNanos = System.nanoTime();
-            momentumTrailingExitService.onPriceTick(symbol, price);
-            long completedAtNanos = System.nanoTime();
             long queueWaitNanos = startedAtNanos - receivedAtNanos;
-            long processingNanos = completedAtNanos - startedAtNanos;
-            if (queueWaitNanos > TimeUnit.MILLISECONDS.toNanos(10)
-                    || processingNanos > TimeUnit.MILLISECONDS.toNanos(10)) {
-                log.warn("[KiteTick] trailing-worker latency symbol={} sequence={} queueWaitUs={} processingUs={} batchSize={} queueDepth={}",
-                        symbol, sequence,
-                        TimeUnit.NANOSECONDS.toMicros(queueWaitNanos),
-                        TimeUnit.NANOSECONDS.toMicros(processingNanos),
-                        batchSize, executor.getQueue().size());
+            try {
+                momentumTrailingExitService.onPriceTick(symbol, price);
+            } catch (RuntimeException failure) {
+                workerErrors.increment();
+                log.error("[KiteTick] trailing worker failed symbol={} sequence={}", symbol, sequence, failure);
+            } finally {
+                long completedAtNanos = System.nanoTime();
+                long processingNanos = completedAtNanos - startedAtNanos;
+                queueWaitTotalNanos.add(queueWaitNanos);
+                processingTotalNanos.add(processingNanos);
+                maxQueueWaitNanos.accumulateAndGet(queueWaitNanos, Math::max);
+                maxProcessingNanos.accumulateAndGet(processingNanos, Math::max);
+                recordLatency(queueWaitBuckets, queueWaitNanos);
+                recordLatency(processingBuckets, processingNanos);
+                processedTicks.increment();
             }
         });
+        long enqueueDurationNanos = System.nanoTime() - enqueueStartedNanos;
+        acceptedTicks.increment();
+        if (enqueueDurationNanos > TimeUnit.MICROSECONDS.toNanos(100)) {
+            enqueueBlockedCount.increment();
+            enqueueBlockedTotalNanos.add(enqueueDurationNanos);
+            maxEnqueueBlockedNanos.accumulateAndGet(enqueueDurationNanos, Math::max);
+        }
+        queueHighWaterMark.accumulateAndGet(executor.getQueue().size(), Math::max);
+    }
+
+    /**
+     * Emits interval throughput and latency metrics. Percentiles are approximate
+     * histogram upper bounds, not sampled per-tick log events.
+     */
+    @Scheduled(fixedDelay = 5000L)
+    public void logTrailingTickThroughput() {
+        long now = System.nanoTime();
+        long elapsedNanos = Math.max(1L, now - lastTelemetryNanos);
+        lastTelemetryNanos = now;
+        long accepted = acceptedTicks.sumThenReset();
+        long processed = processedTicks.sumThenReset();
+        long errors = workerErrors.sumThenReset();
+        long queueCount = drainBucketsCount(queueWaitBuckets);
+        long processingCount = drainBucketsCount(processingBuckets);
+        long queueP50 = percentileMicros(queueWaitBuckets, queueCount, 0.50d);
+        long queueP95 = percentileMicros(queueWaitBuckets, queueCount, 0.95d);
+        long queueP99 = percentileMicros(queueWaitBuckets, queueCount, 0.99d);
+        long processingP50 = percentileMicros(processingBuckets, processingCount, 0.50d);
+        long processingP95 = percentileMicros(processingBuckets, processingCount, 0.95d);
+        long processingP99 = percentileMicros(processingBuckets, processingCount, 0.99d);
+        long elapsedSeconds = elapsedNanos / 1_000_000_000L;
+        double seconds = elapsedNanos / 1_000_000_000.0d;
+        ThreadPoolExecutor executor = trailingTickExecutor;
+        int queueDepth = executor == null ? 0 : executor.getQueue().size();
+        log.info("[KiteTickMetrics] intervalSec={} acceptedPerSec={} processedPerSec={} accepted={} processed={} " +
+                        "queueDepth={} queueHighWater={} queueWaitUs[p50/p95/p99/max]={}/{}/{}/{} " +
+                        "processingUs[p50/p95/p99/max]={}/{}/{}/{} enqueueBlocked={} enqueueBlockedTotalUs={} " +
+                        "enqueueBlockedMaxUs={} workerErrors={}",
+                String.format(java.util.Locale.ROOT, "%.2f", seconds),
+                String.format(java.util.Locale.ROOT, "%.2f", accepted / seconds),
+                String.format(java.util.Locale.ROOT, "%.2f", processed / seconds),
+                accepted, processed, queueDepth, queueHighWaterMark.getAndSet(queueDepth),
+                queueP50, queueP95, queueP99,
+                TimeUnit.NANOSECONDS.toMicros(maxQueueWaitNanos.getAndSet(0L)),
+                processingP50, processingP95, processingP99,
+                TimeUnit.NANOSECONDS.toMicros(maxProcessingNanos.getAndSet(0L)),
+                enqueueBlockedCount.sumThenReset(),
+                TimeUnit.NANOSECONDS.toMicros(enqueueBlockedTotalNanos.sumThenReset()),
+                TimeUnit.NANOSECONDS.toMicros(maxEnqueueBlockedNanos.getAndSet(0L)),
+                errors);
     }
 
     public void startTicker(String apiKey, String accessToken) {
