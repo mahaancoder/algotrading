@@ -121,10 +121,8 @@ public class WebSocketService {
 
         ticker.setOnTickerArrivalListener(ticks -> {
             if (ticks == null || ticks.isEmpty()) return;
-            final long batchArrivalNanos = System.nanoTime();
-
-            // The callback only validates and publishes market data. Trailing
-            // state evaluation and any persistence run on the dedicated FIFO worker.
+            // The callback validates and publishes market data. Trailing state
+            // evaluation and persistence run on the dedicated FIFO worker.
             for (var tick : ticks) {
                 Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
                 if (instrument == null || instrument.getTradingSymbol() == null) continue;
