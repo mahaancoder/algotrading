@@ -844,18 +844,40 @@ public class MomentumTrailingExitService {
                 || (state.getWorkingLimitPrice() > 0 && state.getWorkingLimitPrice() + 1.0e-9 < breakEven)
                 || (state.getWorkingTriggerPrice() > 0
                     && state.getDesiredTriggerPrice() > state.getWorkingTriggerPrice() + tickSize(position.getSymbol()) / 2.0)) {
-            if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(
-                    position, state.getExitOrderId(), 3000L)) {
-                alert(position, "TRAILING_STOP_REPLACE_BLOCKED",
-                        "Existing SELL has not reached a broker-confirmed terminal/reconciled state. Stop replacement is blocked.");
-                return;
-            }
-            clearCurrentExitOrder(position, state);
+            // Routine trailing changes amend the existing broker order. Never
+            // cancel/recreate a healthy protective SL-LIMIT merely because its
+            // trigger or limit has advanced.
             if (isExitTriggered(state)) {
                 manageExitOrder(position, state, LatestPriceHelper.getLatestPrice(position.getSymbol()), breakEven, true);
                 return;
             }
-            placeStop(position, state, breakEven, ltp);
+            PricePair amendedPrices = stopPrices(position.getSymbol(), state.getDesiredTriggerPrice(),
+                    state.getDesiredLimitPrice(), breakEven);
+            if (amendedPrices == null) {
+                alert(position, "TRAILING_STOP_MODIFY_PRICE_INVALID",
+                        "Cannot safely amend the existing SL-LIMIT without violating tick-size or net break-even constraints. Existing broker order remains untouched.");
+                return;
+            }
+            int amendedQuantity = position.getTotalQuantity();
+            long modifyStartedAt = System.currentTimeMillis();
+            boolean modified = brokerOrderRouter.modifyStopLossSell(position, state.getExitOrderId(),
+                    amendedPrices.trigger, amendedPrices.limit, amendedQuantity);
+            log.info("[TRAILING-OBS] KITE_SL_LIMIT_MODIFY_RESPONSE symbol={} orderId={} durationMs={} accepted={} qty={} trigger={} limit={}",
+                    position.getSymbol(), state.getExitOrderId(), System.currentTimeMillis() - modifyStartedAt,
+                    modified, amendedQuantity, amendedPrices.trigger, amendedPrices.limit);
+            if (!modified) {
+                alert(position, "TRAILING_STOP_MODIFY_FAILED",
+                        "Kite did not confirm an in-place amendment. The existing order ID is retained; no cancel/replacement was attempted.");
+                return;
+            }
+            working.setRequestQty(amendedQuantity);
+            pendingOrderRepository.save(working);
+            state.setWorkingTriggerPrice(amendedPrices.trigger);
+            state.setWorkingLimitPrice(amendedPrices.limit);
+            state.setWorkingOrderQuantity(amendedQuantity);
+            state.setOrderResizeRequired(false);
+            state.setLastOrderActionAt(System.currentTimeMillis());
+            stateRepository.save(state);
         }
     }
 
