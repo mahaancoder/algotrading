@@ -93,6 +93,74 @@ public class OrderServiceV2 {
         }
     }
 
+    /**
+     * Amend an already-authorized, locally tracked Kite SELL in place.
+     *
+     * The caller (BrokerOrderRouter) has already validated the position,
+     * inventory/reservations and current order ownership under the shared
+     * SELL lifecycle lock. Do not fetch the full Kite order book here: that
+     * adds an unnecessary REST round trip to the latency-sensitive modify path.
+     * Kite remains the final authority and its modify response is checked for
+     * success and the unchanged broker order ID.
+     *
+     * Partial-fill resizing remains blocked until broker-confirmed partial-fill
+     * reconciliation is implemented.
+     */
+    public boolean modifyRoutedSellOrder(String brokerOrderId, String symbol, String product,
+                                         String orderType, int quantity, double price, double triggerPrice) {
+        if (!com.satyam.trading2.order.SellOrderAuthorizationContext.isAuthorized()
+                || brokerOrderId == null || brokerOrderId.trim().isEmpty()
+                || symbol == null || product == null || quantity <= 0
+                || !Double.isFinite(price) || price <= 0
+                || !("LIMIT".equalsIgnoreCase(orderType) || "SL".equalsIgnoreCase(orderType))
+                || ("SL".equalsIgnoreCase(orderType)
+                    && (!Double.isFinite(triggerPrice) || triggerPrice <= price))) {
+            System.err.println("[KiteModify] Refusing invalid/unauthorized modification for " + symbol);
+            return false;
+        }
+        try {
+            rateLimiter.acquire("modifyOrder");
+            String body = "quantity=" + quantity
+                    + "&price=" + price
+                    + (("SL".equalsIgnoreCase(orderType) ? "&trigger_price=" + triggerPrice : ""))
+                    + "&validity=DAY";
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(kiteConfig.getBaseUrl() + "/orders/regular/" + brokerOrderId))
+                    .header("X-Kite-Version", "3")
+                    .header("Authorization", kiteConfig.getAuthHeader())
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .timeout(java.time.Duration.ofMillis(2000))
+                    .PUT(HttpRequest.BodyPublishers.ofString(body))
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteModify] HTTP 429; order remains subject to broker reconciliation orderId=" + brokerOrderId);
+                return false;
+            }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                System.err.println("[KiteModify] HTTP " + response.statusCode() + " orderId=" + brokerOrderId
+                        + " body=" + abbreviate(response.body(), 400));
+                return false;
+            }
+            JsonNode json = objectMapper.readTree(response.body());
+            String returnedId = json == null ? null : json.path("data").path("order_id").asText(null);
+            if (!"success".equals(json == null ? null : json.path("status").asText())
+                    || !brokerOrderId.equals(returnedId)) {
+                System.err.println("[KiteModify] Broker did not confirm same order ID for " + brokerOrderId
+                        + "; response=" + abbreviate(response.body(), 400));
+                return false;
+            }
+            rateLimiter.recordSuccessfulResponse();
+            System.out.println("[KiteModify] Accepted in-place amendment orderId=" + brokerOrderId
+                    + " symbol=" + symbol + " qty=" + quantity + " trigger=" + triggerPrice + " price=" + price);
+            return true;
+        } catch (Exception e) {
+            System.err.println("[KiteModify] Failed orderId=" + brokerOrderId + ": " + e.getMessage());
+            return false;
+        }
+    }
+
     // ================= CORE =================
     /**
      * General legacy entry point is BUY-only. SELLs require a Position-aware
@@ -238,103 +306,37 @@ public class OrderServiceV2 {
         }
         String product = isHolding ? "CNC" : "MIS";
         try {
-            // Do not replace an order until the broker confirms cancellation and
-            // proves that the old order had zero fills. Cancellation requests can
-            // race with exchange fills; a terminal CANCELLED status alone is not enough.
-            List<Order> snapshot = fetchOrders();
-            if (snapshot == null) {
-                System.err.println("🛑 [updateTargetOrder] Kite order book unavailable; refusing SELL replacement for " + symbol);
-                return null;
-            }
-            List<Order> activeSymbolSells = snapshot.stream()
-                    .filter(Objects::nonNull)
-                    .filter(o -> symbol.equalsIgnoreCase(o.getTradingSymbol()))
-                    .filter(o -> "SELL".equalsIgnoreCase(o.getTransactionType()))
-                    .filter(o -> product.equalsIgnoreCase(o.getProduct()))
-                    .filter(o -> isActiveOrderStatus(o.getStatus()))
-                    .collect(java.util.stream.Collectors.toList());
-
-            // Do not cancel unrelated SELLs merely because they share a symbol.
-            // Multiple strategy allocations can coexist locally, but the broker
-            // executes against one physical symbol position. Unknown active orders
-            // must be reconciled rather than silently cancelled or overlapped.
-            boolean untrackedActiveSell = activeSymbolSells.stream()
-                    .filter(o -> oldOrderId == null || !oldOrderId.equals(o.getOrderId()))
-                    .anyMatch(o -> pendingOrderRepository
-                            .findByBrokerAndBrokerOrderId("KITE", o.getOrderId())
-                            .map(pending -> !pending.isOpen()
-                                    || pending.getRequestQty() != o.getQuantity())
-                            .orElse(true));
-            if (untrackedActiveSell) {
-                System.err.println("🛑 [updateTargetOrder] An active " + product + " SELL for " + symbol
-                        + " has no matching open KITE pending record; refusing replacement until reconciliation.");
-                return null;
-            }
-
-            List<Order> candidates = oldOrderId == null
-                    ? Collections.emptyList()
-                    : snapshot.stream()
+            if (oldOrderId != null) {
+                // The local pending ledger establishes ownership; do not make a
+                // pre-cancel order-book GET. Send one cancel, then make exactly
+                // one authoritative GET to prove terminal zero-fill state.
+                PendingOrder tracked = pendingOrderRepository
+                        .findByBrokerAndBrokerOrderId("KITE", oldOrderId).orElse(null);
+                if (tracked == null || tracked.getSide() != TradeSide.SELL
+                        || !tracked.isOpen() || tracked.getFilledQty() != 0
+                        || tracked.getRequestQty() != qty) {
+                    System.err.println("🛑 [updateTargetOrder] Local SELL ownership/fill state invalid for "
+                            + oldOrderId + "; replacement blocked.");
+                    return null;
+                }
+                cancelOrder(oldOrderId);
+                List<Order> afterCancelSnapshot = fetchOrdersSnapshot();
+                Order afterCancel = afterCancelSnapshot == null ? null : afterCancelSnapshot.stream()
                         .filter(Objects::nonNull)
                         .filter(o -> oldOrderId.equals(o.getOrderId()))
-                        .collect(java.util.stream.Collectors.toList());
-
-            if (oldOrderId != null && candidates.isEmpty()) {
-                System.err.println("🛑 [updateTargetOrder] Existing SELL " + oldOrderId
-                        + " is missing from Kite order book; refusing replacement for " + symbol);
-                return null;
-            }
-            for (Order candidate : candidates) {
-                if (!symbol.equalsIgnoreCase(candidate.getTradingSymbol())
-                        || !"SELL".equalsIgnoreCase(candidate.getTransactionType())
-                        || !product.equalsIgnoreCase(candidate.getProduct())) {
-                    System.err.println("🛑 [updateTargetOrder] Order " + oldOrderId
-                            + " does not match expected SELL symbol/product; refusing replacement.");
+                        .findFirst().orElse(null);
+                if (afterCancel == null || !symbol.equalsIgnoreCase(afterCancel.getTradingSymbol())
+                        || !"SELL".equalsIgnoreCase(afterCancel.getTransactionType())
+                        || !product.equalsIgnoreCase(afterCancel.getProduct())
+                        || afterCancel.getFilledQuantity() == null
+                        || afterCancel.getFilledQuantity() != 0
+                        || !("CANCELLED".equalsIgnoreCase(afterCancel.getStatus())
+                            || "REJECTED".equalsIgnoreCase(afterCancel.getStatus()))) {
+                    System.err.println("🛑 [updateTargetOrder] Cancel not confirmed terminal/zero-fill for "
+                            + oldOrderId + "; replacement deferred.");
                     return null;
                 }
             }
-
-            Set<String> toCancel = new LinkedHashSet<>();
-            for (Order order : candidates) {
-                if (order == null || order.getOrderId() == null) {
-                    System.err.println("🛑 [updateTargetOrder] Incomplete order snapshot for " + symbol
-                            + "; refusing replacement.");
-                    return null;
-                }
-                String status = order.getStatus();
-                if ("COMPLETE".equalsIgnoreCase(status)) {
-                    System.err.println("🛑 [updateTargetOrder] Existing SELL " + order.getOrderId()
-                            + " already completed; reconcile position before another SELL.");
-                    return null;
-                }
-                if (isActiveOrderStatus(status)) {
-                    toCancel.add(order.getOrderId());
-                } else if (("CANCELLED".equalsIgnoreCase(status) || "REJECTED".equalsIgnoreCase(status))
-                        && (order.getFilledQuantity() == null || order.getFilledQuantity() != 0)) {
-                    System.err.println("🛑 [updateTargetOrder] Terminal SELL " + order.getOrderId()
-                            + " has unknown/non-zero filled quantity; refusing replacement.");
-                    return null;
-                }
-            }
-
-            for (String existingOrderId : toCancel) {
-                cancelOrder(existingOrderId);
-                if (!awaitKiteSellCancellationWithZeroFills(existingOrderId, 2500L)) {
-                    System.err.println("🛑 [updateTargetOrder] Cancellation/fill state for SELL "
-                            + existingOrderId + " is not safely confirmed; refusing replacement for " + symbol);
-                    return null;
-                }
-            }
-
-            // For an explicit intraday target id, also verify terminal zero-fill
-            // state even if it was already terminal in the first snapshot.
-            if (!isHolding && oldOrderId != null && !toCancel.contains(oldOrderId)) {
-                if (!awaitKiteSellCancellationWithZeroFills(oldOrderId, 0L)) {
-                    System.err.println("🛑 [updateTargetOrder] Existing SELL " + oldOrderId
-                            + " is not confirmed zero-fill/terminal; refusing replacement.");
-                    return null;
-                }
-            }
-
             return placeOrderInternal(symbol, "SELL", "LIMIT", qty, target, 0, product, strategy);
         } catch (Exception e) {
             System.err.println("❌ Failed to update target SELL for " + symbol
@@ -348,51 +350,6 @@ public class OrderServiceV2 {
                 || "TRIGGER PENDING".equalsIgnoreCase(status)
                 || "UPDATE".equalsIgnoreCase(status)
                 || "PARTIALLY FILLED".equalsIgnoreCase(status);
-    }
-
-    /**
-     * Poll Kite until the order is terminal and explicitly has zero fills.
-     * Missing orders, API failures, partial fills and COMPLETE orders all fail closed.
-     */
-    private boolean awaitKiteSellCancellationWithZeroFills(String orderId, long timeoutMillis) {
-        long deadline = System.currentTimeMillis() + timeoutMillis;
-        long lastCancelAttempt = System.currentTimeMillis();
-        do {
-            List<Order> snapshot = fetchOrders();
-            Order order = snapshot == null ? null : snapshot.stream()
-                    .filter(Objects::nonNull)
-                    .filter(o -> orderId.equals(o.getOrderId()))
-                    .findFirst()
-                    .orElse(null);
-            if (order == null || order.getStatus() == null || order.getFilledQuantity() == null) {
-                return false;
-            }
-            String status = order.getStatus();
-            if ("COMPLETE".equalsIgnoreCase(status)) {
-                return false;
-            }
-            if ("CANCELLED".equalsIgnoreCase(status) || "REJECTED".equalsIgnoreCase(status)) {
-                return order.getFilledQuantity() == 0;
-            }
-            long now = System.currentTimeMillis();
-            if (timeoutMillis == 0L || now >= deadline) {
-                return false;
-            }
-            if (now - lastCancelAttempt >= 1000L) {
-                // The previous cancel request may have been rate-limited or lost.
-                // Retry while the order remains active, but never replace until
-                // the order book confirms terminal status and zero fills.
-                cancelOrder(orderId);
-                lastCancelAttempt = now;
-            }
-            try {
-                Thread.sleep(200L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-        } while (System.currentTimeMillis() <= deadline);
-        return false;
     }
 
     /**

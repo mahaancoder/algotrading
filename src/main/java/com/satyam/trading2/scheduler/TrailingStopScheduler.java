@@ -35,7 +35,9 @@ public class TrailingStopScheduler {
 
     private static final double MIN_TARGET_CHANGE_FRACTION = 0.001; // 0.1%
 
-    @Scheduled(cron = "0/10 * * * * MON-FRI")
+    // Disabled: MomentumTrailingExitService is the sole owner of protective exits.
+    // Keep this method for an explicit rollback only; it is not scheduled or invoked.
+    @Deprecated
     public void updateTrailingStops() {
         if (killSwitchService.isActive()) {
             System.out.println("🛑 [TrailingStopScheduler] Skipped - Kill switch is ACTIVE");
