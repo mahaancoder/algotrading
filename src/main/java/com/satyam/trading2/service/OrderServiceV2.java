@@ -306,54 +306,34 @@ public class OrderServiceV2 {
         }
         String product = isHolding ? "CNC" : "MIS";
         try {
-            // Read the current order book once. If the existing order is live,
-            // issue one cancellation and one confirmation read only; do not poll
-            // or sleep on the trading thread. Unknown/partial states fail closed.
-            List<Order> snapshot = fetchOrdersSnapshot();
-            if (snapshot == null) {
-                System.err.println("🛑 [updateTargetOrder] Kite order book unavailable; refusing SELL replacement for " + symbol);
-                return null;
-            }
-            Order existing = oldOrderId == null ? null : snapshot.stream()
-                    .filter(Objects::nonNull)
-                    .filter(o -> oldOrderId.equals(o.getOrderId()))
-                    .findFirst().orElse(null);
-            if (oldOrderId != null && existing == null) {
-                System.err.println("🛑 [updateTargetOrder] Existing SELL " + oldOrderId
-                        + " missing from Kite order book; refusing replacement.");
-                return null;
-            }
-            if (existing != null) {
-                if (!symbol.equalsIgnoreCase(existing.getTradingSymbol())
-                        || !"SELL".equalsIgnoreCase(existing.getTransactionType())
-                        || !product.equalsIgnoreCase(existing.getProduct())
-                        || existing.getFilledQuantity() == null) {
-                    System.err.println("🛑 [updateTargetOrder] Existing SELL ownership/fill data invalid for " + oldOrderId);
+            if (oldOrderId != null) {
+                // The local pending ledger establishes ownership; do not make a
+                // pre-cancel order-book GET. Send one cancel, then make exactly
+                // one authoritative GET to prove terminal zero-fill state.
+                PendingOrder tracked = pendingOrderRepository
+                        .findByBrokerAndBrokerOrderId("KITE", oldOrderId).orElse(null);
+                if (tracked == null || tracked.getSide() != TradeSide.SELL
+                        || !tracked.isOpen() || tracked.getFilledQty() != 0
+                        || tracked.getRequestQty() != qty) {
+                    System.err.println("🛑 [updateTargetOrder] Local SELL ownership/fill state invalid for "
+                            + oldOrderId + "; replacement blocked.");
                     return null;
                 }
-                String status = existing.getStatus();
-                if ("COMPLETE".equalsIgnoreCase(status) || existing.getFilledQuantity() > 0) {
-                    System.err.println("🛑 [updateTargetOrder] Existing SELL has completed/partial fills; reconcile before replacement.");
-                    return null;
-                }
-                if (isActiveOrderStatus(status)) {
-                    cancelOrder(oldOrderId);
-                    List<Order> afterCancelSnapshot = fetchOrdersSnapshot();
-                    Order afterCancel = afterCancelSnapshot == null ? null : afterCancelSnapshot.stream()
-                            .filter(Objects::nonNull)
-                            .filter(o -> oldOrderId.equals(o.getOrderId()))
-                            .findFirst().orElse(null);
-                    if (afterCancel == null || afterCancel.getFilledQuantity() == null
-                            || afterCancel.getFilledQuantity() != 0
-                            || !("CANCELLED".equalsIgnoreCase(afterCancel.getStatus())
-                                || "REJECTED".equalsIgnoreCase(afterCancel.getStatus()))) {
-                        System.err.println("🛑 [updateTargetOrder] Cancel not confirmed terminal/zero-fill for "
-                                + oldOrderId + "; replacement deferred.");
-                        return null;
-                    }
-                } else if (!("CANCELLED".equalsIgnoreCase(status) || "REJECTED".equalsIgnoreCase(status))
-                        || existing.getFilledQuantity() != 0) {
-                    System.err.println("🛑 [updateTargetOrder] Existing SELL state is not safely replaceable: " + status);
+                cancelOrder(oldOrderId);
+                List<Order> afterCancelSnapshot = fetchOrdersSnapshot();
+                Order afterCancel = afterCancelSnapshot == null ? null : afterCancelSnapshot.stream()
+                        .filter(Objects::nonNull)
+                        .filter(o -> oldOrderId.equals(o.getOrderId()))
+                        .findFirst().orElse(null);
+                if (afterCancel == null || !symbol.equalsIgnoreCase(afterCancel.getTradingSymbol())
+                        || !"SELL".equalsIgnoreCase(afterCancel.getTransactionType())
+                        || !product.equalsIgnoreCase(afterCancel.getProduct())
+                        || afterCancel.getFilledQuantity() == null
+                        || afterCancel.getFilledQuantity() != 0
+                        || !("CANCELLED".equalsIgnoreCase(afterCancel.getStatus())
+                            || "REJECTED".equalsIgnoreCase(afterCancel.getStatus()))) {
+                    System.err.println("🛑 [updateTargetOrder] Cancel not confirmed terminal/zero-fill for "
+                            + oldOrderId + "; replacement deferred.");
                     return null;
                 }
             }
@@ -370,51 +350,6 @@ public class OrderServiceV2 {
                 || "TRIGGER PENDING".equalsIgnoreCase(status)
                 || "UPDATE".equalsIgnoreCase(status)
                 || "PARTIALLY FILLED".equalsIgnoreCase(status);
-    }
-
-    /**
-     * Poll Kite until the order is terminal and explicitly has zero fills.
-     * Missing orders, API failures, partial fills and COMPLETE orders all fail closed.
-     */
-    private boolean awaitKiteSellCancellationWithZeroFills(String orderId, long timeoutMillis) {
-        long deadline = System.currentTimeMillis() + timeoutMillis;
-        long lastCancelAttempt = System.currentTimeMillis();
-        do {
-            List<Order> snapshot = fetchOrders();
-            Order order = snapshot == null ? null : snapshot.stream()
-                    .filter(Objects::nonNull)
-                    .filter(o -> orderId.equals(o.getOrderId()))
-                    .findFirst()
-                    .orElse(null);
-            if (order == null || order.getStatus() == null || order.getFilledQuantity() == null) {
-                return false;
-            }
-            String status = order.getStatus();
-            if ("COMPLETE".equalsIgnoreCase(status)) {
-                return false;
-            }
-            if ("CANCELLED".equalsIgnoreCase(status) || "REJECTED".equalsIgnoreCase(status)) {
-                return order.getFilledQuantity() == 0;
-            }
-            long now = System.currentTimeMillis();
-            if (timeoutMillis == 0L || now >= deadline) {
-                return false;
-            }
-            if (now - lastCancelAttempt >= 1000L) {
-                // The previous cancel request may have been rate-limited or lost.
-                // Retry while the order remains active, but never replace until
-                // the order book confirms terminal status and zero fills.
-                cancelOrder(orderId);
-                lastCancelAttempt = now;
-            }
-            try {
-                Thread.sleep(200L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-        } while (System.currentTimeMillis() <= deadline);
-        return false;
     }
 
     /**
