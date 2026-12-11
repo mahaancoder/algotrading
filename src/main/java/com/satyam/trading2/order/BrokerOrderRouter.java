@@ -451,9 +451,28 @@ public class BrokerOrderRouter {
             return false;
         }
         synchronized (SellLifecycleLockRegistry.lockFor(position)) {
-            if (!hasSellCapacity(position, position.getSymbol(), quantity, orderId)) {
-                System.err.println("[BrokerOrderRouter] Refusing in-place SL modification: inventory/reservations mismatch for "
-                        + position.getSymbol());
+            // This is a price/trigger amendment to an already-authorized order,
+            // not a new SELL reservation. Reuse the durable local order ownership
+            // record rather than making inventory + full-order-book REST calls.
+            // Quantity changes and any known fills remain fail-closed.
+            PendingOrder tracked = pendingOrderRepository
+                    .findByBrokerAndBrokerOrderId("KITE", orderId).orElse(null);
+            String expectedPositionOrderId = position.getStopLossOrderId();
+            if (tracked == null || expectedPositionOrderId == null
+                    || !orderId.equals(expectedPositionOrderId)
+                    || tracked.getSide() != TradeSide.SELL
+                    || !position.getSymbol().equalsIgnoreCase(tracked.getSymbol())
+                    || tracked.getPositionType() != position.getPositionType()
+                    || !tracked.isOpen()
+                    || tracked.getFilledQty() != 0
+                    || tracked.getRequestQty() != quantity
+                    || tracked.isCompletionProcessed()
+                    || quantity != position.getTotalQuantity()) {
+                System.err.println("[BrokerOrderRouter] Refusing unsafe/inconsistent in-place SL amendment "
+                        + "symbol=" + position.getSymbol() + " orderId=" + orderId
+                        + " localQty=" + (tracked == null ? "MISSING" : tracked.getRequestQty())
+                        + " filledQty=" + (tracked == null ? "UNKNOWN" : tracked.getFilledQty())
+                        + " requestedQty=" + quantity);
                 return false;
             }
             return SellOrderAuthorizationContext.withAuthorization(() ->
