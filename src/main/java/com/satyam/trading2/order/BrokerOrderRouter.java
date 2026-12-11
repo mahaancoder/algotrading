@@ -439,6 +439,31 @@ public class BrokerOrderRouter {
     }
 
     /**
+     * Amend the existing Kite protective SL-LIMIT order in place. The existing
+     * broker order is excluded from SELL reservations; all other live SELLs and
+     * broker-confirmed inventory are still checked before the PUT request.
+     */
+    public boolean modifyStopLossSell(Position position, String orderId, double triggerPrice,
+                                      double limitPrice, int quantity) {
+        if (position == null || orderId == null || !isKite(position)
+                || quantity <= 0 || !Double.isFinite(triggerPrice)
+                || !Double.isFinite(limitPrice) || triggerPrice <= limitPrice || limitPrice <= 0) {
+            return false;
+        }
+        synchronized (SellLifecycleLockRegistry.lockFor(position)) {
+            if (!hasSellCapacity(position, position.getSymbol(), quantity, orderId)) {
+                System.err.println("[BrokerOrderRouter] Refusing in-place SL modification: inventory/reservations mismatch for "
+                        + position.getSymbol());
+                return false;
+            }
+            return SellOrderAuthorizationContext.withAuthorization(() ->
+                    orderServiceV2.modifyRoutedSellOrder(orderId, position.getSymbol(),
+                            position.getPositionType() == Position.PositionType.HOLDING ? "CNC" : "MIS",
+                            "SL", quantity, limitPrice, triggerPrice));
+        }
+    }
+
+    /**
      * Cancel an exit order and permit replacement only after broker-terminal state
      * AND any cumulative partial fills have been durably applied to the local
      * position. This is stricter than cancelAndConfirmSell(), which intentionally
