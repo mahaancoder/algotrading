@@ -93,6 +93,87 @@ public class OrderServiceV2 {
         }
     }
 
+    /**
+     * Amend an existing Kite regular order without changing its broker order ID.
+     * Fail closed unless the broker order book confirms the exact live SELL,
+     * matching symbol/product/type, with no fills. Partial-fill resizing is
+     * deliberately handled by the reconciliation lifecycle, not this method.
+     */
+    public boolean modifyRoutedSellOrder(String brokerOrderId, String symbol, String product,
+                                         String orderType, int quantity, double price, double triggerPrice) {
+        if (!com.satyam.trading2.order.SellOrderAuthorizationContext.isAuthorized()
+                || brokerOrderId == null || brokerOrderId.trim().isEmpty()
+                || symbol == null || product == null || quantity <= 0
+                || !Double.isFinite(price) || price <= 0
+                || !("LIMIT".equalsIgnoreCase(orderType) || "SL".equalsIgnoreCase(orderType))
+                || ("SL".equalsIgnoreCase(orderType)
+                    && (!Double.isFinite(triggerPrice) || triggerPrice <= price))) {
+            System.err.println("[KiteModify] Refusing invalid/unauthorized modification for " + symbol);
+            return false;
+        }
+        try {
+            List<Order> snapshot = fetchOrdersSnapshot();
+            if (snapshot == null) {
+                System.err.println("[KiteModify] Order book unavailable; refusing modify for " + brokerOrderId);
+                return false;
+            }
+            Order current = snapshot.stream().filter(Objects::nonNull)
+                    .filter(o -> brokerOrderId.equals(o.getOrderId())).findFirst().orElse(null);
+            if (current == null || !symbol.equalsIgnoreCase(current.getTradingSymbol())
+                    || !"SELL".equalsIgnoreCase(current.getTransactionType())
+                    || !product.equalsIgnoreCase(current.getProduct())
+                    || !orderType.equalsIgnoreCase(current.getOrderType())
+                    || current.getFilledQuantity() == null || current.getFilledQuantity() != 0
+                    || current.getQuantity() == null || current.getQuantity() != quantity
+                    || !isActiveOrderStatus(current.getStatus())) {
+                System.err.println("[KiteModify] Existing order is not a matching zero-fill live SELL; "
+                        + "refusing modify orderId=" + brokerOrderId + " symbol=" + symbol
+                        + " status=" + (current == null ? "NOT_FOUND" : current.getStatus()));
+                return false;
+            }
+
+            rateLimiter.acquire("modifyOrder");
+            String body = "quantity=" + quantity
+                    + "&price=" + price
+                    + (("SL".equalsIgnoreCase(orderType) ? "&trigger_price=" + triggerPrice : ""))
+                    + "&validity=DAY";
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(kiteConfig.getBaseUrl() + "/orders/regular/" + brokerOrderId))
+                    .header("X-Kite-Version", "3")
+                    .header("Authorization", kiteConfig.getAuthHeader())
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .timeout(java.time.Duration.ofMillis(2000))
+                    .PUT(HttpRequest.BodyPublishers.ofString(body))
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 429) {
+                rateLimiter.tripCircuitBreaker(15000L);
+                System.err.println("[KiteModify] HTTP 429; order remains subject to broker reconciliation orderId=" + brokerOrderId);
+                return false;
+            }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                System.err.println("[KiteModify] HTTP " + response.statusCode() + " orderId=" + brokerOrderId
+                        + " body=" + abbreviate(response.body(), 400));
+                return false;
+            }
+            JsonNode json = objectMapper.readTree(response.body());
+            String returnedId = json == null ? null : json.path("data").path("order_id").asText(null);
+            if (!"success".equals(json == null ? null : json.path("status").asText())
+                    || !brokerOrderId.equals(returnedId)) {
+                System.err.println("[KiteModify] Broker did not confirm same order ID for " + brokerOrderId
+                        + "; response=" + abbreviate(response.body(), 400));
+                return false;
+            }
+            rateLimiter.recordSuccessfulResponse();
+            System.out.println("[KiteModify] Accepted in-place amendment orderId=" + brokerOrderId
+                    + " symbol=" + symbol + " qty=" + quantity + " trigger=" + triggerPrice + " price=" + price);
+            return true;
+        } catch (Exception e) {
+            System.err.println("[KiteModify] Failed orderId=" + brokerOrderId + ": " + e.getMessage());
+            return false;
+        }
+    }
+
     // ================= CORE =================
     /**
      * General legacy entry point is BUY-only. SELLs require a Position-aware
