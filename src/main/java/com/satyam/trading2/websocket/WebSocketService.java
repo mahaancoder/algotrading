@@ -191,14 +191,13 @@ public class WebSocketService {
         double seconds = elapsedNanos / 1_000_000_000.0d;
         ThreadPoolExecutor executor = trailingTickExecutor;
         int queueDepth = executor == null ? 0 : executor.getQueue().size();
-        log.info("[KiteTickMetrics] intervalSec={} acceptedPerSec={} processedPerSec={} accepted={} processed={} " +
-                        "queueDepth={} queueHighWater={} queueWaitUs[avg/p50/p95/p99/max]={}/{}/{}/{}/{} " +
-                        "processingUs[avg/p50/p95/p99/max]={}/{}/{}/{}/{} enqueueBlocked={} enqueueBlockedTotalUs={} " +
-                        "enqueueBlockedMaxUs={} workerErrors={}",
-                String.format(java.util.Locale.ROOT, "%.2f", seconds),
-                String.format(java.util.Locale.ROOT, "%.2f", accepted / seconds),
-                String.format(java.util.Locale.ROOT, "%.2f", processed / seconds),
-                accepted, processed, queueDepth, queueHighWaterMark.getAndSet(queueDepth),
+        System.out.println(String.format(java.util.Locale.ROOT,
+                "[KiteTickMetrics] intervalSec=%.2f acceptedPerSec=%.2f processedPerSec=%.2f accepted=%d processed=%d " +
+                        "queueDepth=%d queueHighWater=%d queueWaitUs[avg/p50/p95/p99/max]=%d/%d/%d/%d/%d " +
+                        "processingUs[avg/p50/p95/p99/max]=%d/%d/%d/%d/%d enqueueBlocked=%d enqueueBlockedTotalUs=%d " +
+                        "enqueueBlockedMaxUs=%d workerErrors=%d",
+                seconds, accepted / seconds, processed / seconds, accepted, processed, queueDepth,
+                queueHighWaterMark.getAndSet(queueDepth),
                 queueAvg, queueP50, queueP95, queueP99,
                 TimeUnit.NANOSECONDS.toMicros(maxQueueWaitNanos.getAndSet(0L)),
                 processingAvg, processingP50, processingP95, processingP99,
@@ -206,7 +205,7 @@ public class WebSocketService {
                 enqueueBlockedCount.sumThenReset(),
                 TimeUnit.NANOSECONDS.toMicros(enqueueBlockedTotalNanos.sumThenReset()),
                 TimeUnit.NANOSECONDS.toMicros(maxEnqueueBlockedNanos.getAndSet(0L)),
-                errors);
+                errors));
     }
 
     public void startTicker(String apiKey, String accessToken) {
@@ -330,7 +329,7 @@ public class WebSocketService {
         if (!addFull.isEmpty()) {
             ticker.setMode(new ArrayList<>(addFull), KiteTicker.modeFull);
             fullModeTokens.addAll(addFull);
-            log.info("[KiteTick] Enabled exchange-timestamped FULL mode for {} active Kite position symbols", addFull.size());
+            System.out.println("[KiteTick] Enabled exchange-timestamped FULL mode for " + addFull.size() + " active Kite position symbols");
         }
 
         Set<Long> restoreQuote = new java.util.HashSet<>(fullModeTokens);
