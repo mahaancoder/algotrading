@@ -14,7 +14,13 @@ import com.zerodhatech.kiteconnect.kitehttp.exceptions.KiteException;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static com.satyam.trading2.datamodel.Nifty500Stocks.getInstrumentFromToken;
 
@@ -39,6 +45,67 @@ public class WebSocketService {
     private final Set<Long> fullModeTokens = ConcurrentHashMap.newKeySet();
     private final Map<String, Long> lastExchangeTickTimestamp = new ConcurrentHashMap<>();
     private final Set<String> missingFullTickTimestampWarnings = ConcurrentHashMap.newKeySet();
+
+    // One FIFO worker preserves the arrival order of trailing decisions while
+    // keeping position/state persistence completely off the Kite callback thread.
+    // The bounded queue applies backpressure rather than silently dropping a tick.
+    private static final int TRAILING_TICK_QUEUE_CAPACITY = 8192;
+    private static final AtomicLong TICK_TASK_SEQUENCE = new AtomicLong();
+    private volatile ThreadPoolExecutor trailingTickExecutor;
+
+    @javax.annotation.PostConstruct
+    public void startTrailingTickWorker() {
+        ThreadFactory factory = task -> {
+            Thread thread = new Thread(task, "kite-trailing-tick-worker");
+            thread.setDaemon(true);
+            return thread;
+        };
+        trailingTickExecutor = new ThreadPoolExecutor(
+                1, 1, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(TRAILING_TICK_QUEUE_CAPACITY),
+                factory,
+                (task, executor) -> {
+                    // Never discard an accepted market tick. Under exceptional
+                    // overload, wait for queue capacity; normal ingestion remains
+                    // non-blocking and FIFO ordering is preserved.
+                    if (executor.isShutdown()) {
+                        throw new RejectedExecutionException("Trailing tick worker is shutting down");
+                    }
+                    try {
+                        executor.getQueue().put(task);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new RejectedExecutionException("Interrupted while applying tick backpressure", interrupted);
+                    }
+                });
+    }
+
+    @javax.annotation.PreDestroy
+    public void stopTrailingTickWorker() {
+        ThreadPoolExecutor executor = trailingTickExecutor;
+        if (executor != null) executor.shutdown();
+    }
+
+    private void dispatchTrailingTick(String symbol, double price, long receivedAtNanos, int batchSize) {
+        ThreadPoolExecutor executor = trailingTickExecutor;
+        if (executor == null || executor.isShutdown()) return;
+        long sequence = TICK_TASK_SEQUENCE.incrementAndGet();
+        executor.execute(() -> {
+            long startedAtNanos = System.nanoTime();
+            momentumTrailingExitService.onPriceTick(symbol, price);
+            long completedAtNanos = System.nanoTime();
+            long queueWaitNanos = startedAtNanos - receivedAtNanos;
+            long processingNanos = completedAtNanos - startedAtNanos;
+            if (queueWaitNanos > TimeUnit.MILLISECONDS.toNanos(10)
+                    || processingNanos > TimeUnit.MILLISECONDS.toNanos(10)) {
+                log.warn("[KiteTick] trailing-worker latency symbol={} sequence={} queueWaitUs={} processingUs={} batchSize={} queueDepth={}",
+                        symbol, sequence,
+                        TimeUnit.NANOSECONDS.toMicros(queueWaitNanos),
+                        TimeUnit.NANOSECONDS.toMicros(processingNanos),
+                        batchSize, executor.getQueue().size());
+            }
+        });
+    }
 
     public void startTicker(String apiKey, String accessToken) {
 
@@ -65,10 +132,8 @@ public class WebSocketService {
             if (ticks == null || ticks.isEmpty()) return;
             final long batchArrivalNanos = System.nanoTime();
 
-            java.util.List<AcceptedTick> acceptedTicks = new ArrayList<>(ticks.size());
-
-            // Validate every delivered tick and publish its price, then run
-            // protective trailing-exit work for the accepted ticks.
+            // The callback only validates and publishes market data. Trailing
+            // state evaluation and any persistence run on the dedicated FIFO worker.
             for (var tick : ticks) {
                 Instrument instrument = getInstrumentFromToken(tick.getInstrumentToken());
                 if (instrument == null || instrument.getTradingSymbol() == null) continue;
@@ -115,19 +180,7 @@ public class WebSocketService {
                 // persistence for one symbol cannot delay fresh prices for the others.
                 // Stale/out-of-order ticks never reach this point.
                 updatePriceEverywhere(symbol, price);
-                acceptedTicks.add(new AcceptedTick(symbol, price));
-            }
-
-            // Trailing-exit work runs after all accepted prices are published.
-            for (AcceptedTick accepted : acceptedTicks) {
-                long started = System.nanoTime();
-                momentumTrailingExitService.onPriceTick(accepted.symbol, accepted.price);
-                long processingMs = (System.nanoTime() - started) / 1_000_000L;
-                long batchLagMs = (started - batchArrivalNanos) / 1_000_000L;
-                if (processingMs > 10 || batchLagMs > 100) {
-                    log.warn("[KiteTick] trailing latency symbol={} processingMs={} batchLagMs={} batchSize={}",
-                            accepted.symbol, processingMs, batchLagMs, ticks.size());
-                }
+                dispatchTrailingTick(symbol, price, System.nanoTime(), ticks.size());
             }
         });
 
