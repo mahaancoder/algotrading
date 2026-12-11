@@ -94,10 +94,17 @@ public class OrderServiceV2 {
     }
 
     /**
-     * Amend an existing Kite regular order without changing its broker order ID.
-     * Fail closed unless the broker order book confirms the exact live SELL,
-     * matching symbol/product/type, with no fills. Partial-fill resizing is
-     * deliberately handled by the reconciliation lifecycle, not this method.
+     * Amend an already-authorized, locally tracked Kite SELL in place.
+     *
+     * The caller (BrokerOrderRouter) has already validated the position,
+     * inventory/reservations and current order ownership under the shared
+     * SELL lifecycle lock. Do not fetch the full Kite order book here: that
+     * adds an unnecessary REST round trip to the latency-sensitive modify path.
+     * Kite remains the final authority and its modify response is checked for
+     * success and the unchanged broker order ID.
+     *
+     * Partial-fill resizing remains blocked until broker-confirmed partial-fill
+     * reconciliation is implemented.
      */
     public boolean modifyRoutedSellOrder(String brokerOrderId, String symbol, String product,
                                          String orderType, int quantity, double price, double triggerPrice) {
@@ -112,26 +119,6 @@ public class OrderServiceV2 {
             return false;
         }
         try {
-            List<Order> snapshot = fetchOrdersSnapshot();
-            if (snapshot == null) {
-                System.err.println("[KiteModify] Order book unavailable; refusing modify for " + brokerOrderId);
-                return false;
-            }
-            Order current = snapshot.stream().filter(Objects::nonNull)
-                    .filter(o -> brokerOrderId.equals(o.getOrderId())).findFirst().orElse(null);
-            if (current == null || !symbol.equalsIgnoreCase(current.getTradingSymbol())
-                    || !"SELL".equalsIgnoreCase(current.getTransactionType())
-                    || !product.equalsIgnoreCase(current.getProduct())
-                    || !orderType.equalsIgnoreCase(current.getOrderType())
-                    || current.getFilledQuantity() == null || current.getFilledQuantity() != 0
-                    || current.getQuantity() == null || current.getQuantity() <= 0
-                    || !isActiveOrderStatus(current.getStatus())) {
-                System.err.println("[KiteModify] Existing order is not a matching zero-fill live SELL; "
-                        + "refusing modify orderId=" + brokerOrderId + " symbol=" + symbol
-                        + " status=" + (current == null ? "NOT_FOUND" : current.getStatus()));
-                return false;
-            }
-
             rateLimiter.acquire("modifyOrder");
             String body = "quantity=" + quantity
                     + "&price=" + price
