@@ -180,27 +180,28 @@ public class WebSocketService {
         long errors = workerErrors.sumThenReset();
         long queueCount = drainBucketsCount(queueWaitBuckets);
         long processingCount = drainBucketsCount(processingBuckets);
+        long queueAvg = queueCount == 0L ? 0L : TimeUnit.NANOSECONDS.toMicros(queueWaitTotalNanos.sumThenReset() / queueCount);
+        long processingAvg = processingCount == 0L ? 0L : TimeUnit.NANOSECONDS.toMicros(processingTotalNanos.sumThenReset() / processingCount);
         long queueP50 = percentileMicros(queueWaitBuckets, queueCount, 0.50d);
         long queueP95 = percentileMicros(queueWaitBuckets, queueCount, 0.95d);
         long queueP99 = percentileMicros(queueWaitBuckets, queueCount, 0.99d);
         long processingP50 = percentileMicros(processingBuckets, processingCount, 0.50d);
         long processingP95 = percentileMicros(processingBuckets, processingCount, 0.95d);
         long processingP99 = percentileMicros(processingBuckets, processingCount, 0.99d);
-        long elapsedSeconds = elapsedNanos / 1_000_000_000L;
         double seconds = elapsedNanos / 1_000_000_000.0d;
         ThreadPoolExecutor executor = trailingTickExecutor;
         int queueDepth = executor == null ? 0 : executor.getQueue().size();
         log.info("[KiteTickMetrics] intervalSec={} acceptedPerSec={} processedPerSec={} accepted={} processed={} " +
-                        "queueDepth={} queueHighWater={} queueWaitUs[p50/p95/p99/max]={}/{}/{}/{} " +
-                        "processingUs[p50/p95/p99/max]={}/{}/{}/{} enqueueBlocked={} enqueueBlockedTotalUs={} " +
+                        "queueDepth={} queueHighWater={} queueWaitUs[avg/p50/p95/p99/max]={}/{}/{}/{}/{} " +
+                        "processingUs[avg/p50/p95/p99/max]={}/{}/{}/{}/{} enqueueBlocked={} enqueueBlockedTotalUs={} " +
                         "enqueueBlockedMaxUs={} workerErrors={}",
                 String.format(java.util.Locale.ROOT, "%.2f", seconds),
                 String.format(java.util.Locale.ROOT, "%.2f", accepted / seconds),
                 String.format(java.util.Locale.ROOT, "%.2f", processed / seconds),
                 accepted, processed, queueDepth, queueHighWaterMark.getAndSet(queueDepth),
-                queueP50, queueP95, queueP99,
+                queueAvg, queueP50, queueP95, queueP99,
                 TimeUnit.NANOSECONDS.toMicros(maxQueueWaitNanos.getAndSet(0L)),
-                processingP50, processingP95, processingP99,
+                processingAvg, processingP50, processingP95, processingP99,
                 TimeUnit.NANOSECONDS.toMicros(maxProcessingNanos.getAndSet(0L)),
                 enqueueBlockedCount.sumThenReset(),
                 TimeUnit.NANOSECONDS.toMicros(enqueueBlockedTotalNanos.sumThenReset()),
