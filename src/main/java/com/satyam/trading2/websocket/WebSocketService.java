@@ -32,15 +32,6 @@ public class WebSocketService {
     private final com.satyam.trading2.domain.service.PositionManager positionManager;
     private final com.satyam.trading2.service.MomentumTrailingExitService momentumTrailingExitService;
 
-    private static final class AcceptedTick {
-        final String symbol;
-        final double price;
-        AcceptedTick(String symbol, double price) {
-            this.symbol = symbol;
-            this.price = price;
-        }
-    }
-
     private volatile KiteTicker activeTicker;
     private final Set<Long> fullModeTokens = ConcurrentHashMap.newKeySet();
     private final Map<String, Long> lastExchangeTickTimestamp = new ConcurrentHashMap<>();
@@ -180,7 +171,11 @@ public class WebSocketService {
                 // persistence for one symbol cannot delay fresh prices for the others.
                 // Stale/out-of-order ticks never reach this point.
                 updatePriceEverywhere(symbol, price);
-                dispatchTrailingTick(symbol, price, System.nanoTime(), ticks.size());
+                // Most subscribed instruments have no open positions. Avoid
+                // consuming worker-queue capacity for strategy-irrelevant ticks.
+                if (!positionManager.getPositionsForSymbol(symbol).isEmpty()) {
+                    dispatchTrailingTick(symbol, price, System.nanoTime(), ticks.size());
+                }
             }
         });
 
