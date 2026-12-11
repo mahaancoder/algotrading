@@ -124,7 +124,7 @@ public class OrderServiceV2 {
                     || !product.equalsIgnoreCase(current.getProduct())
                     || !orderType.equalsIgnoreCase(current.getOrderType())
                     || current.getFilledQuantity() == null || current.getFilledQuantity() != 0
-                    || current.getQuantity() == null || current.getQuantity() != quantity
+                    || current.getQuantity() == null || current.getQuantity() <= 0
                     || !isActiveOrderStatus(current.getStatus())) {
                 System.err.println("[KiteModify] Existing order is not a matching zero-fill live SELL; "
                         + "refusing modify orderId=" + brokerOrderId + " symbol=" + symbol
