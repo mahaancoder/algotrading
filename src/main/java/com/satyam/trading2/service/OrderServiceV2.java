@@ -306,103 +306,57 @@ public class OrderServiceV2 {
         }
         String product = isHolding ? "CNC" : "MIS";
         try {
-            // Do not replace an order until the broker confirms cancellation and
-            // proves that the old order had zero fills. Cancellation requests can
-            // race with exchange fills; a terminal CANCELLED status alone is not enough.
-            List<Order> snapshot = fetchOrders();
+            // Read the current order book once. If the existing order is live,
+            // issue one cancellation and one confirmation read only; do not poll
+            // or sleep on the trading thread. Unknown/partial states fail closed.
+            List<Order> snapshot = fetchOrdersSnapshot();
             if (snapshot == null) {
                 System.err.println("🛑 [updateTargetOrder] Kite order book unavailable; refusing SELL replacement for " + symbol);
                 return null;
             }
-            List<Order> activeSymbolSells = snapshot.stream()
+            Order existing = oldOrderId == null ? null : snapshot.stream()
                     .filter(Objects::nonNull)
-                    .filter(o -> symbol.equalsIgnoreCase(o.getTradingSymbol()))
-                    .filter(o -> "SELL".equalsIgnoreCase(o.getTransactionType()))
-                    .filter(o -> product.equalsIgnoreCase(o.getProduct()))
-                    .filter(o -> isActiveOrderStatus(o.getStatus()))
-                    .collect(java.util.stream.Collectors.toList());
-
-            // Do not cancel unrelated SELLs merely because they share a symbol.
-            // Multiple strategy allocations can coexist locally, but the broker
-            // executes against one physical symbol position. Unknown active orders
-            // must be reconciled rather than silently cancelled or overlapped.
-            boolean untrackedActiveSell = activeSymbolSells.stream()
-                    .filter(o -> oldOrderId == null || !oldOrderId.equals(o.getOrderId()))
-                    .anyMatch(o -> pendingOrderRepository
-                            .findByBrokerAndBrokerOrderId("KITE", o.getOrderId())
-                            .map(pending -> !pending.isOpen()
-                                    || pending.getRequestQty() != o.getQuantity())
-                            .orElse(true));
-            if (untrackedActiveSell) {
-                System.err.println("🛑 [updateTargetOrder] An active " + product + " SELL for " + symbol
-                        + " has no matching open KITE pending record; refusing replacement until reconciliation.");
-                return null;
-            }
-
-            List<Order> candidates = oldOrderId == null
-                    ? Collections.emptyList()
-                    : snapshot.stream()
-                        .filter(Objects::nonNull)
-                        .filter(o -> oldOrderId.equals(o.getOrderId()))
-                        .collect(java.util.stream.Collectors.toList());
-
-            if (oldOrderId != null && candidates.isEmpty()) {
+                    .filter(o -> oldOrderId.equals(o.getOrderId()))
+                    .findFirst().orElse(null);
+            if (oldOrderId != null && existing == null) {
                 System.err.println("🛑 [updateTargetOrder] Existing SELL " + oldOrderId
-                        + " is missing from Kite order book; refusing replacement for " + symbol);
+                        + " missing from Kite order book; refusing replacement.");
                 return null;
             }
-            for (Order candidate : candidates) {
-                if (!symbol.equalsIgnoreCase(candidate.getTradingSymbol())
-                        || !"SELL".equalsIgnoreCase(candidate.getTransactionType())
-                        || !product.equalsIgnoreCase(candidate.getProduct())) {
-                    System.err.println("🛑 [updateTargetOrder] Order " + oldOrderId
-                            + " does not match expected SELL symbol/product; refusing replacement.");
+            if (existing != null) {
+                if (!symbol.equalsIgnoreCase(existing.getTradingSymbol())
+                        || !"SELL".equalsIgnoreCase(existing.getTransactionType())
+                        || !product.equalsIgnoreCase(existing.getProduct())
+                        || existing.getFilledQuantity() == null) {
+                    System.err.println("🛑 [updateTargetOrder] Existing SELL ownership/fill data invalid for " + oldOrderId);
                     return null;
                 }
-            }
-
-            Set<String> toCancel = new LinkedHashSet<>();
-            for (Order order : candidates) {
-                if (order == null || order.getOrderId() == null) {
-                    System.err.println("🛑 [updateTargetOrder] Incomplete order snapshot for " + symbol
-                            + "; refusing replacement.");
-                    return null;
-                }
-                String status = order.getStatus();
-                if ("COMPLETE".equalsIgnoreCase(status)) {
-                    System.err.println("🛑 [updateTargetOrder] Existing SELL " + order.getOrderId()
-                            + " already completed; reconcile position before another SELL.");
+                String status = existing.getStatus();
+                if ("COMPLETE".equalsIgnoreCase(status) || existing.getFilledQuantity() > 0) {
+                    System.err.println("🛑 [updateTargetOrder] Existing SELL has completed/partial fills; reconcile before replacement.");
                     return null;
                 }
                 if (isActiveOrderStatus(status)) {
-                    toCancel.add(order.getOrderId());
-                } else if (("CANCELLED".equalsIgnoreCase(status) || "REJECTED".equalsIgnoreCase(status))
-                        && (order.getFilledQuantity() == null || order.getFilledQuantity() != 0)) {
-                    System.err.println("🛑 [updateTargetOrder] Terminal SELL " + order.getOrderId()
-                            + " has unknown/non-zero filled quantity; refusing replacement.");
+                    cancelOrder(oldOrderId);
+                    List<Order> afterCancelSnapshot = fetchOrdersSnapshot();
+                    Order afterCancel = afterCancelSnapshot == null ? null : afterCancelSnapshot.stream()
+                            .filter(Objects::nonNull)
+                            .filter(o -> oldOrderId.equals(o.getOrderId()))
+                            .findFirst().orElse(null);
+                    if (afterCancel == null || afterCancel.getFilledQuantity() == null
+                            || afterCancel.getFilledQuantity() != 0
+                            || !("CANCELLED".equalsIgnoreCase(afterCancel.getStatus())
+                                || "REJECTED".equalsIgnoreCase(afterCancel.getStatus()))) {
+                        System.err.println("🛑 [updateTargetOrder] Cancel not confirmed terminal/zero-fill for "
+                                + oldOrderId + "; replacement deferred.");
+                        return null;
+                    }
+                } else if (!("CANCELLED".equalsIgnoreCase(status) || "REJECTED".equalsIgnoreCase(status))
+                        || existing.getFilledQuantity() != 0) {
+                    System.err.println("🛑 [updateTargetOrder] Existing SELL state is not safely replaceable: " + status);
                     return null;
                 }
             }
-
-            for (String existingOrderId : toCancel) {
-                cancelOrder(existingOrderId);
-                if (!awaitKiteSellCancellationWithZeroFills(existingOrderId, 2500L)) {
-                    System.err.println("🛑 [updateTargetOrder] Cancellation/fill state for SELL "
-                            + existingOrderId + " is not safely confirmed; refusing replacement for " + symbol);
-                    return null;
-                }
-            }
-
-            // For an explicit intraday target id, also verify terminal zero-fill
-            // state even if it was already terminal in the first snapshot.
-            if (!isHolding && oldOrderId != null && !toCancel.contains(oldOrderId)) {
-                if (!awaitKiteSellCancellationWithZeroFills(oldOrderId, 0L)) {
-                    System.err.println("🛑 [updateTargetOrder] Existing SELL " + oldOrderId
-                            + " is not confirmed zero-fill/terminal; refusing replacement.");
-                    return null;
-                }
-            }
-
             return placeOrderInternal(symbol, "SELL", "LIMIT", qty, target, 0, product, strategy);
         } catch (Exception e) {
             System.err.println("❌ Failed to update target SELL for " + symbol
