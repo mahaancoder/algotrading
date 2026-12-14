@@ -31,6 +31,11 @@ public class MomentumTrailingState {
     private double desiredLimitPrice;
     private double workingTriggerPrice;
     private double workingLimitPrice;
+    // A modify acknowledgement is not proof that Kite's order book reflects the new prices.
+    private double pendingTriggerPrice;
+    private double pendingLimitPrice;
+    private long pendingModifyAt;
+    private long lastModifyAttemptAt;
     private double estimatedNetBreakEvenPrice;
     private long lastOrderActionAt;
     private long lastAlertAt;

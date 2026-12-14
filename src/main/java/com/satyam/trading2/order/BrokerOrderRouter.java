@@ -456,6 +456,30 @@ public class BrokerOrderRouter {
     }
 
     /**
+     * Verify an acknowledged SL amendment against a fresh Kite order-book snapshot.
+     * null means the snapshot/order is unavailable; false means the broker still
+     * reports different values or a non-working state. No local state is changed.
+     */
+    public Boolean isStopLossAmendmentBrokerConfirmed(String orderId, double triggerPrice,
+                                                       double limitPrice, int quantity) {
+        if (orderId == null || !Double.isFinite(triggerPrice) || !Double.isFinite(limitPrice)
+                || quantity <= 0) return false;
+        List<Order> snapshot = orderServiceV2.fetchOrdersSnapshot();
+        if (snapshot == null) return null;
+        Order order = snapshot.stream().filter(java.util.Objects::nonNull)
+                .filter(o -> orderId.equals(o.getOrderId())).findFirst().orElse(null);
+        if (order == null) return null;
+        String status = order.getStatus();
+        if (!("OPEN".equalsIgnoreCase(status) || "TRIGGER PENDING".equalsIgnoreCase(status))) return false;
+        if (order.getFilledQuantity() == null || order.getFilledQuantity() != 0
+                || order.getQuantity() == null || order.getQuantity() != quantity
+                || order.getTriggerPrice() == null || order.getPrice() == null) return false;
+        double tolerance = 1.0e-6;
+        return Math.abs(order.getTriggerPrice() - triggerPrice) <= tolerance
+                && Math.abs(order.getPrice() - limitPrice) <= tolerance;
+    }
+
+    /**
      * Cancel an exit order and permit replacement only after broker-terminal state
      * AND any cumulative partial fills have been durably applied to the local
      * position. This is stricter than cancelAndConfirmSell(), which intentionally

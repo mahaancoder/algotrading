@@ -825,6 +825,40 @@ public class MomentumTrailingExitService {
             manageExitOrder(position, state, ltp, breakEven, true);
             return;
         }
+        // A successful PUT response is only an acknowledgement. Do not publish
+        // amended prices as working until a fresh Kite order-book snapshot confirms
+        // the same broker order ID, quantity, trigger and limit.
+        if (state.getPendingModifyAt() > 0) {
+            Boolean confirmed = brokerOrderRouter.isStopLossAmendmentBrokerConfirmed(
+                    state.getExitOrderId(), state.getPendingTriggerPrice(),
+                    state.getPendingLimitPrice(), state.getWorkingOrderQuantity());
+            if (Boolean.TRUE.equals(confirmed)) {
+                state.setWorkingTriggerPrice(state.getPendingTriggerPrice());
+                state.setWorkingLimitPrice(state.getPendingLimitPrice());
+                state.setPendingTriggerPrice(0);
+                state.setPendingLimitPrice(0);
+                state.setPendingModifyAt(0);
+                state.setOrderResizeRequired(false);
+                stateRepository.save(state);
+                log.info("[MomentumTrailing] Broker confirmed SL amendment symbol={} orderId={} trigger={} limit={}",
+                        position.getSymbol(), state.getExitOrderId(),
+                        state.getWorkingTriggerPrice(), state.getWorkingLimitPrice());
+            } else if (confirmed == null) {
+                alert(position, "SL_AMENDMENT_CONFIRMATION_UNAVAILABLE",
+                        "Kite order-book confirmation is unavailable. The existing broker order remains authoritative; no further amendment will be sent.");
+                return;
+            } else if (System.currentTimeMillis() - state.getPendingModifyAt() < 3000L) {
+                return; // Allow Kite's order book to reflect the accepted amendment.
+            } else {
+                log.warn("[MomentumTrailing] Kite has not confirmed pending SL amendment; retrying only after fresh quote validation symbol={} orderId={} pendingTrigger={} pendingLimit={}",
+                        position.getSymbol(), state.getExitOrderId(),
+                        state.getPendingTriggerPrice(), state.getPendingLimitPrice());
+                state.setPendingTriggerPrice(0);
+                state.setPendingLimitPrice(0);
+                state.setPendingModifyAt(0);
+                stateRepository.save(state);
+            }
+        }
         if (working.getState() == com.satyam.trading2.datamodel.PendingOrderState.CANCELLED
                 || working.getState() == com.satyam.trading2.datamodel.PendingOrderState.REJECTED) {
             if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(position, state.getExitOrderId(), 3000L)) {
@@ -859,6 +893,10 @@ public class MomentumTrailingExitService {
                 return;
             }
             int amendedQuantity = position.getTotalQuantity();
+            long now = System.currentTimeMillis();
+            if (now - state.getLastModifyAttemptAt() < 2000L) return;
+            state.setLastModifyAttemptAt(now);
+            stateRepository.save(state);
             long modifyStartedAt = System.currentTimeMillis();
             boolean modified = brokerOrderRouter.modifyStopLossSell(position, state.getExitOrderId(),
                     amendedPrices.trigger, amendedPrices.limit, amendedQuantity);
@@ -867,16 +905,14 @@ public class MomentumTrailingExitService {
                     modified, amendedQuantity, amendedPrices.trigger, amendedPrices.limit);
             if (!modified) {
                 alert(position, "TRAILING_STOP_MODIFY_FAILED",
-                        "Kite did not confirm an in-place amendment. The existing order ID is retained; no cancel/replacement was attempted.");
+                        "Kite did not accept the in-place amendment after fresh LTP validation. Existing broker prices and order ID remain authoritative; a later pass may recalculate and retry.");
                 return;
             }
-            // The amendment is price/trigger-only and the router requires the
-            // quantity to match the existing pending-order record. Avoid rewriting
-            // the entire pending-orders CSV for an unchanged quantity.
-            state.setWorkingTriggerPrice(amendedPrices.trigger);
-            state.setWorkingLimitPrice(amendedPrices.limit);
-            state.setWorkingOrderQuantity(amendedQuantity);
-            state.setOrderResizeRequired(false);
+            // Persist the requested amendment separately. Working prices remain the
+            // last broker-confirmed values until the order book confirms this update.
+            state.setPendingTriggerPrice(amendedPrices.trigger);
+            state.setPendingLimitPrice(amendedPrices.limit);
+            state.setPendingModifyAt(System.currentTimeMillis());
             state.setLastOrderActionAt(System.currentTimeMillis());
             stateRepository.save(state);
         }
