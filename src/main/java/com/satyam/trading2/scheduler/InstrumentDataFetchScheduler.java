@@ -22,7 +22,7 @@ public class InstrumentDataFetchScheduler {
 
 
     @Scheduled(cron = "0 03 09 * * MON-FRI", zone = "Asia/Kolkata")
-    public void fetchInstrumentsTokenCircuitLimitTodayOpen() {
+    public void fetchInstrumentTokensAndCircuitLimits() {
         fetchInstrumentTokenCircuitLimitsTodayOpen();
     }
 
