@@ -596,49 +596,6 @@ public class OrderServiceV2 {
     }
 
     /**
-     * Get yesterday's high prices for symbols
-     */
-    public Map<String, Double> getYesterdayHighPrices(List<String> symbols) {
-        Map<String, Double> result = new HashMap<>();
-        try {
-            if (symbols == null || symbols.isEmpty()) {
-                return result;
-            }
-
-            // Build query string: i=NSE:INFY&i=NSE:TCS...
-            StringBuilder query = new StringBuilder();
-            for (int i = 0; i < symbols.size(); i++) {
-                if (i > 0) query.append("&");
-                query.append("i=").append(encodeKiteQueryValue(symbols.get(i)));
-            }
-            String url = kiteConfig.getBaseUrl() + "/quote?" + query;
-            rateLimiter.acquire("quote.yesterdayHigh");
-            HttpRequest request = HttpRequest.newBuilder().uri(URI.create(url)).header("X-Kite-Version", "3").header("Authorization", kiteConfig.getAuthHeader()).GET().build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() == 429) { rateLimiter.tripCircuitBreaker(15000L); return result; }
-            if (response.statusCode() < 200 || response.statusCode() >= 300) return result;
-
-            JsonNode json = objectMapper.readTree(response.body());
-            if (!"success".equals(json.get("status").asText())) {
-                return result;
-            }
-            rateLimiter.recordSuccessfulResponse();
-            JsonNode data = json.get("data");
-            for (String symbol : symbols) {
-                JsonNode sNode = data.get(symbol);
-                if (sNode == null) continue;
-                JsonNode ohlc = sNode.get("ohlc");
-                if (ohlc == null) continue;
-                // OHLC contains high from yesterday
-                double yesterdayHigh = ohlc.get("high").asDouble();
-                result.put(symbol, yesterdayHigh);
-            }
-        } catch (Exception e) {
-        }
-        return result;
-    }
-
-    /**
      * Fetch complete quote data including circuit limits and OHLC for given symbols
      * Returns map of symbol -> Instrument with populated circuit limits and OHLC data
      */
@@ -693,18 +650,6 @@ public class OrderServiceV2 {
                     instrument.setLowerCircuitLimit(lowerCircuit.asDouble());
                 }
 
-                // Parse OHLC data
-                JsonNode ohlc = sNode.get("ohlc");
-                if (ohlc != null) {
-                    JsonNode open = ohlc.get("open");
-                    JsonNode high = ohlc.get("high");
-                    JsonNode low = ohlc.get("low");
-                    JsonNode close = ohlc.get("close");
-
-                    if (open != null && !open.isNull()) {
-                        instrument.setTodayOpenPrice(open.asDouble());
-                    }
-                }
 
                 result.put(instrument.getTradingSymbol(), instrument);
             }
