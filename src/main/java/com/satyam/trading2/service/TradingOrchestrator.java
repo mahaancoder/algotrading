@@ -100,7 +100,7 @@ public class TradingOrchestrator {
             System.out.println("⚠️ Instrument data not loaded - triggering manual load...");
 
             // Step 1: Load instrument tokens, circuit limits, today's open (normally runs at 09:03 AM)
-            instrumentDataFetchScheduler.fetchInstrumentsTokenCircuitLimitTodayOpen();
+            instrumentDataFetchScheduler.fetchInstrumentTokensAndCircuitLimits();
             System.out.println("✅ Loaded " + Nifty500Stocks.Nifty500tokenToInstrument.size() + " instruments");
 
             // Step 2: Load previous close data (normally runs at 09:10 AM)
