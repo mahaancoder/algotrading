@@ -119,6 +119,46 @@ public class OrderServiceV2 {
             return false;
         }
         try {
+            // Kite validates an SL trigger against its own current LTP. The WebSocket
+            // cache can lag the REST quote (or vice versa), so validate immediately
+            // before PUT using Kite's quote endpoint. A stale trigger is not retried
+            // unchanged; the trailing manager will recalculate on its next pass.
+            if ("SL".equalsIgnoreCase(orderType)) {
+                rateLimiter.acquire("quote.ltp.slModify");
+                String quoteKey = "NSE:" + symbol;
+                String encodedQuoteKey = java.net.URLEncoder.encode(
+                        quoteKey, java.nio.charset.StandardCharsets.UTF_8);
+                HttpRequest quoteRequest = HttpRequest.newBuilder()
+                        .uri(URI.create(kiteConfig.getBaseUrl() + "/quote/ltp?i=" + encodedQuoteKey))
+                        .header("X-Kite-Version", "3")
+                        .header("Authorization", kiteConfig.getAuthHeader())
+                        .timeout(java.time.Duration.ofMillis(1200))
+                        .GET().build();
+                HttpResponse<String> quoteResponse = httpClient.send(
+                        quoteRequest, HttpResponse.BodyHandlers.ofString());
+                if (quoteResponse.statusCode() < 200 || quoteResponse.statusCode() >= 300) {
+                    System.err.println("[KiteModify] Fresh LTP unavailable; refusing SL amendment orderId="
+                            + brokerOrderId + " HTTP=" + quoteResponse.statusCode());
+                    return false;
+                }
+                JsonNode quoteJson = objectMapper.readTree(quoteResponse.body());
+                JsonNode ltpNode = quoteJson == null ? null
+                        : quoteJson.path("data").path(quoteKey).path("last_price");
+                if (ltpNode == null || !ltpNode.isNumber()
+                        || !Double.isFinite(ltpNode.asDouble()) || ltpNode.asDouble() <= 0) {
+                    System.err.println("[KiteModify] Fresh LTP missing/invalid; refusing SL amendment orderId="
+                            + brokerOrderId);
+                    return false;
+                }
+                double brokerLtp = ltpNode.asDouble();
+                if (triggerPrice >= brokerLtp) {
+                    System.err.println("[KiteModify] Stale/unsafe SL trigger rejected locally orderId="
+                            + brokerOrderId + " trigger=" + triggerPrice + " KiteLtp=" + brokerLtp
+                            + "; existing broker order remains untouched.");
+                    return false;
+                }
+                rateLimiter.recordSuccessfulResponse();
+            }
             rateLimiter.acquire("modifyOrder");
             String body = "quantity=" + quantity
                     + "&price=" + price
