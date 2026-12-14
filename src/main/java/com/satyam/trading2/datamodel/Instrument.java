@@ -14,9 +14,8 @@ public class Instrument {
     @CsvBindByName(column = "tick_size")
     private double tickSize;
 
-    // Circuit limits and OHLC data (populated from /quote API)
+    // Circuit limits (populated from /quote API)
     private Double upperCircuitLimit;
     private Double lowerCircuitLimit;
-    private Double todayOpenPrice;
 
 }
