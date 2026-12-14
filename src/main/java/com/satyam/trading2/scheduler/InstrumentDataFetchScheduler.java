@@ -164,7 +164,7 @@ public class InstrumentDataFetchScheduler {
      * Enrich instrument data with circuit limits from /quote API
      * Fetches data in batches to respect API rate limits
      */
-    private void fetchCircuitLimitsAndTodayOpenPrice() {
+    private void fetchCircuitLimits() {
         List<String> symbols = new ArrayList<>(Nifty500Stocks.Nifty500SymbolToInstrument.keySet());
 
         // Process in batches of 200 symbols to avoid URL length limits
