@@ -141,6 +141,9 @@ public class MomentumTrailingExitService {
     @Value("${momentum.trailing.action-interval-ms:1000}")
     private long actionIntervalMillis;
 
+    @Value("${momentum.trailing.triggered-profit-buffer-percent:0.5}")
+    private double triggeredProfitBufferPercent;
+
     @Value("${momentum.trailing.buy-cancel-retry-ms:5000}")
     private long buyCancelRetryMillis;
 
@@ -1114,24 +1117,34 @@ public class MomentumTrailingExitService {
         if (state.getExitOrderId() != null) {
             ensurePendingOrderRecord(position, state);
         }
+
+        double requiredExitFloor = requiredExitFloor(position, breakEven, trailingTriggered);
+        if (requiredExitFloor <= 0) {
+            alert(position, "TRIGGERED_PROFIT_FLOOR_UNAVAILABLE",
+                    "Cannot calculate the configured triggered-exit floor from a valid break-even and instrument tick size. No SELL was submitted.");
+            return;
+        }
+
         if (state.isExitOrderIsStopLoss() && state.getExitOrderId() != null
-                && state.getWorkingLimitPrice() + 1.0e-9 < breakEven) {
+                && state.getWorkingLimitPrice() + 1.0e-9 < requiredExitFloor) {
             if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(
                     position, state.getExitOrderId(), 3000L)) {
-                alert(position, "BE_FLOOR_STOP_CANCEL_UNCONFIRMED",
-                        "Protective SELL limit is below the updated break-even floor, but broker cancellation/fill reconciliation is not confirmed. No replacement was submitted.");
+                alert(position, "EXIT_FLOOR_STOP_CANCEL_UNCONFIRMED",
+                        "Protective SELL limit is below the required exit floor, but broker cancellation/fill reconciliation is not confirmed. No replacement was submitted.");
                 return;
             }
             clearCurrentExitOrder(position, state);
         }
-        if (ltp + 1.0e-9 < breakEven) {
+        if (ltp + 1.0e-9 < requiredExitFloor) {
             if (!"EXIT_BLOCKED".equals(state.getPhase())) {
                 state.setPhase("EXIT_BLOCKED");
                 stateRepository.save(state);
             }
-            alert(position, trailingTriggered ? "TRAILING_EXIT_BELOW_BREAK_EVEN" : "EOD_EXIT_BELOW_BREAK_EVEN",
-                    "LTP is below estimated net break-even ₹" + String.format("%.2f", breakEven)
-                            + ". Strict protection is active: no lower SELL limit will be submitted. Position remains unresolved.");
+            alert(position, trailingTriggered ? "TRAILING_EXIT_BELOW_PROFIT_FLOOR" : "EOD_EXIT_BELOW_BREAK_EVEN",
+                    "LTP is below the required exit floor ₹" + String.format("%.2f", requiredExitFloor)
+                            + (trailingTriggered ? " (net break-even plus configured profit buffer)." :
+                            ". Strict break-even protection is active.")
+                            + " No lower SELL limit will be submitted; position remains unresolved.");
             return;
         }
 
@@ -1140,17 +1153,18 @@ public class MomentumTrailingExitService {
 
         // Do not churn an already-working LIMIT order. Reprice only when the market
         // has moved down enough that the current SELL limit is no longer competitive.
-        double desiredLimit = ceilToTick(position.getSymbol(), Math.max(breakEven, ltp));
-        if (desiredLimit < breakEven || desiredLimit <= 0) {
+        double desiredLimit = ceilToTick(position.getSymbol(), Math.max(requiredExitFloor, ltp));
+        if (desiredLimit < requiredExitFloor || desiredLimit <= 0) {
             alert(position, "EXIT_LIMIT_ROUNDING_BLOCKED",
-                    "Cannot round the exit limit to a valid tick without crossing net break-even.");
+                    "Cannot round the exit limit to a valid tick without crossing the required exit floor.");
             return;
         }
         double tick = tickSize(position.getSymbol());
         boolean needsReplacement = state.getExitOrderId() == null
                 || state.isExitOrderIsStopLoss()
                 || (state.getWorkingLimitPrice() > 0
-                    && desiredLimit < state.getWorkingLimitPrice() - Math.max(tick / 2.0, 0.000001));
+                    && (state.getWorkingLimitPrice() + 1.0e-9 < requiredExitFloor
+                        || desiredLimit < state.getWorkingLimitPrice() - Math.max(tick / 2.0, 0.000001)));
         if (state.getExitOrderId() != null) {
             PendingOrder working = pendingOrderRepository.findByBrokerAndBrokerOrderId(
                     brokerOrderRouter.brokerOf(position), state.getExitOrderId()).orElse(null);
@@ -1204,20 +1218,26 @@ public class MomentumTrailingExitService {
                         "Cannot submit the remaining-quantity SELL because the broker-specific net break-even estimate is unavailable.");
                 return;
             }
-            if (ltp + 1.0e-9 < currentBreakEven) {
+            double currentExitFloor = requiredExitFloor(position, currentBreakEven, trailingTriggered);
+            if (currentExitFloor <= 0) {
+                alert(position, "TRIGGERED_PROFIT_FLOOR_UNAVAILABLE",
+                        "Cannot calculate the refreshed exit floor. No SELL was submitted.");
+                return;
+            }
+            if (ltp + 1.0e-9 < currentExitFloor) {
                 synchronized (state) {
                     state.setPhase("EXIT_BLOCKED");
                     stateRepository.save(state);
                 }
-                alert(position, trailingTriggered ? "TRAILING_EXIT_BELOW_BREAK_EVEN" : "EOD_EXIT_BELOW_BREAK_EVEN",
-                        "LTP is below the refreshed net break-even floor ₹" + String.format("%.2f", currentBreakEven)
-                                + ". Strict protection is active; no lower SELL limit was submitted.");
+                alert(position, trailingTriggered ? "TRAILING_EXIT_BELOW_PROFIT_FLOOR" : "EOD_EXIT_BELOW_BREAK_EVEN",
+                        "LTP is below the refreshed exit floor ₹" + String.format("%.2f", currentExitFloor)
+                                + ". No lower SELL limit was submitted.");
                 return;
             }
-            double limit = ceilToTick(position.getSymbol(), Math.max(currentBreakEven, ltp));
-            if (limit <= 0 || limit + 1.0e-9 < currentBreakEven) {
+            double limit = ceilToTick(position.getSymbol(), Math.max(currentExitFloor, ltp));
+            if (limit <= 0 || limit + 1.0e-9 < currentExitFloor) {
                 alert(position, "EXIT_LIMIT_ROUNDING_BLOCKED",
-                        "Cannot round the exit limit to a valid tick without crossing the refreshed net break-even floor.");
+                        "Cannot round the exit limit to a valid tick without crossing the refreshed exit floor.");
                 return;
             }
             int remainingQuantity = position.getTotalQuantity();
@@ -1244,6 +1264,19 @@ public class MomentumTrailingExitService {
             }
             persistPendingOrder(position, orderId, limit, remainingQuantity);
         }
+    }
+
+    /**
+     * Trailing-triggered exits require a configurable profit buffer above the
+     * broker-specific net break-even. EOD exits retain the strict break-even floor
+     * so the buffer cannot prevent the configured end-of-day exit path.
+     */
+    private double requiredExitFloor(Position position, double breakEven, boolean trailingTriggered) {
+        if (!Double.isFinite(breakEven) || breakEven <= 0) return -1;
+        double bufferPercent = trailingTriggered ? triggeredProfitBufferPercent : 0.0;
+        if (!Double.isFinite(bufferPercent) || bufferPercent < 0 || bufferPercent > 5) return -1;
+        double rawFloor = breakEven * (1.0 + bufferPercent / 100.0);
+        return ceilToTick(position.getSymbol(), rawFloor);
     }
 
     private void clearCurrentExitOrder(Position position, MomentumTrailingState state) {
