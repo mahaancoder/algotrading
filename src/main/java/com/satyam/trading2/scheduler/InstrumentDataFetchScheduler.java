@@ -21,10 +21,6 @@ public class InstrumentDataFetchScheduler {
     private final StockSelectionService stockSelectionService;
 
 
-    @Scheduled(cron = "0 03 09 * * MON-FRI", zone = "Asia/Kolkata")
-    public void fetchInstrumentTokensAndCircuitLimits() {
-        fetchInstrumentTokensAndCircuitLimits();
-    }
 
     @Scheduled(cron = "0 10 09 * * MON-FRI", zone = "Asia/Kolkata")
     public void fetchPreviousCloseData() {
@@ -32,6 +28,7 @@ public class InstrumentDataFetchScheduler {
     }
 
 
+    @Scheduled(cron = "0 03 09 * * MON-FRI", zone = "Asia/Kolkata")
     public void fetchInstrumentTokensAndCircuitLimits(){
         // Step 1: Load basic instrument data from /instruments endpoint
         List<Instrument> instrumentList = orderServiceV2.populateInstrumentsData();
