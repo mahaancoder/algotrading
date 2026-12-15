@@ -1118,6 +1118,58 @@ public class MomentumTrailingExitService {
             ensurePendingOrderRecord(position, state);
         }
 
+        // Once a broker-native SELL SL-LIMIT has triggered and LTP falls below
+        // its limit, the resting order is no longer executable at the requested
+        // price. Retire it only after broker-confirmed cancellation and fill
+        // reconciliation, then let the existing trailing monitor wait for recovery.
+        if (trailingTriggered && !state.isEodExitRequested()
+                && state.isExitOrderIsStopLoss() && state.getExitOrderId() != null
+                && state.getWorkingLimitPrice() > 0
+                && ltp + 1.0e-9 < state.getWorkingLimitPrice()) {
+            String unmarketableOrderId = state.getExitOrderId();
+            if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(
+                    position, unmarketableOrderId, 3000L)) {
+                alert(position, "TRAILING_SL_UNMARKETABLE_CANCEL_UNCONFIRMED",
+                        "LTP is below the protective SELL SL-LIMIT price, but broker cancellation/fill reconciliation is not confirmed. The existing order remains authoritative; no replacement SELL was submitted.");
+                return;
+            }
+            clearCurrentExitOrder(position, state);
+            synchronized (state) {
+                state.setPhase("WAITING_FOR_RECOVERY");
+                state.setLastOrderActionAt(System.currentTimeMillis());
+                stateRepository.save(state);
+            }
+            log.info("[MomentumTrailing] Unmarketable triggered SL cancelled; waiting for recovery {} orderId={} ltp={} oldLimit={} remainingQty={}",
+                    position.getSymbol(), unmarketableOrderId, ltp,
+                    state.getWorkingLimitPrice(), position.getTotalQuantity());
+            return;
+        }
+
+        // A triggered stop that was retired above remains in recovery mode. Re-arm
+        // the normal broker SL-LIMIT only after LTP has recovered far enough above
+        // the trailing trigger to satisfy Kite's SELL stop trigger-price clearance.
+        // Keep the original high-water mark and trailing levels; do not reset them.
+        if (trailingTriggered && !state.isEodExitRequested()
+                && state.getExitOrderId() == null
+                && "WAITING_FOR_RECOVERY".equals(state.getPhase())) {
+            double tick = tickSize(position.getSymbol());
+            double rearmThreshold = state.getDesiredTriggerPrice() + tick;
+            if (tick <= 0 || state.getDesiredTriggerPrice() <= 0
+                    || ltp + 1.0e-9 < rearmThreshold) {
+                return;
+            }
+            synchronized (state) {
+                state.setExitTriggered(false);
+                state.setPhase("ACTIVE");
+                state.setLastOrderActionAt(System.currentTimeMillis());
+                stateRepository.save(state);
+            }
+            log.info("[MomentumTrailing] Price recovered; re-arming protective SL {} ltp={} trigger={} threshold={}",
+                    position.getSymbol(), ltp, state.getDesiredTriggerPrice(), rearmThreshold);
+            ensureProtectiveStop(position, state, breakEven, ltp);
+            return;
+        }
+
         double requiredExitFloor = requiredExitFloor(position, breakEven, trailingTriggered);
         if (requiredExitFloor <= 0) {
             alert(position, "TRIGGERED_PROFIT_FLOOR_UNAVAILABLE",
