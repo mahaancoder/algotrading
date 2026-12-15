@@ -1127,6 +1127,7 @@ public class MomentumTrailingExitService {
                 && state.getWorkingLimitPrice() > 0
                 && ltp + 1.0e-9 < state.getWorkingLimitPrice()) {
             String unmarketableOrderId = state.getExitOrderId();
+            double unmarketableLimit = state.getWorkingLimitPrice();
             if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(
                     position, unmarketableOrderId, 3000L)) {
                 alert(position, "TRAILING_SL_UNMARKETABLE_CANCEL_UNCONFIRMED",
@@ -1141,7 +1142,7 @@ public class MomentumTrailingExitService {
             }
             log.info("[MomentumTrailing] Unmarketable triggered SL cancelled; waiting for recovery {} orderId={} ltp={} oldLimit={} remainingQty={}",
                     position.getSymbol(), unmarketableOrderId, ltp,
-                    state.getWorkingLimitPrice(), position.getTotalQuantity());
+                    unmarketableLimit, position.getTotalQuantity());
             return;
         }
 
