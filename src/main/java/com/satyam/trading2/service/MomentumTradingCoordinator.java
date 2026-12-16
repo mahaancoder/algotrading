@@ -141,6 +141,7 @@ public class MomentumTradingCoordinator {
 
         List<ExecutionTask> tasks = new ArrayList<>();
         Set<String> considered = new LinkedHashSet<>();
+        Set<String> openingGapFiltered = new HashSet<>();
         Map<String, Integer> preflightSkipReasons = new LinkedHashMap<>();
         int skipped = 0;
 
@@ -210,6 +211,25 @@ public class MomentumTradingCoordinator {
                     continue;
                 }
 
+                // During the opening window, skip stocks in the observed loss zone.
+                // Keep them eligible for later batches after 09:17.
+                if (!now.isBefore(LocalTime.of(9, 15))
+                        && now.isBefore(LocalTime.of(9, 17))) {
+                    double previousClose = selection.getPreviousClose(symbol);
+                    if (Double.isFinite(previousClose) && previousClose > 0.0) {
+                        double changePercent = ((ltp - previousClose) / previousClose) * 100.0;
+                        if (Double.isFinite(changePercent)
+                                && changePercent >= 0.50 && changePercent < 1.50) {
+                            openingGapFiltered.add(symbol);
+                            preflightSkipReasons.merge("OPENING_GAP_LOSS_ZONE", 1, Integer::sum);
+                            skipped++;
+                            log.info("[Momentum] Skipping {} during opening filter: ltp={} previousClose={} changePercent={} window=09:15-09:17",
+                                    symbol, ltp, previousClose, changePercent);
+                            continue;
+                        }
+                    }
+                }
+
                 int quantity = (int) Math.floor(budget / ltp);
                 if (quantity <= 0) {
                     preflightSkipReasons.merge("ZERO_QUANTITY", 1, Integer::sum);
@@ -229,6 +249,7 @@ public class MomentumTradingCoordinator {
             }
 
             if (markSeen) {
+                considered.removeAll(openingGapFiltered);
                 state.markCandidatesSeen(considered);
             }
         }
