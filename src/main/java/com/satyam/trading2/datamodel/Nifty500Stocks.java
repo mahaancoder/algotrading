@@ -411,7 +411,6 @@ public class Nifty500Stocks {
         tradingSymbols.add("ONGC");
         tradingSymbols.add("PAGEIND");
         tradingSymbols.add("PARADEEP");
-        tradingSymbols.add("PATANJALI");
         tradingSymbols.add("PAYTM");
         tradingSymbols.add("PCBL");
         tradingSymbols.add("PERSISTENT");
