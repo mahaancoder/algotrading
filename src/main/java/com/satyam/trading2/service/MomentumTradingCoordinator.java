@@ -214,7 +214,7 @@ public class MomentumTradingCoordinator {
                 // During the opening window, skip stocks in the observed loss zone.
                 // Keep them eligible for later batches after 09:17.
                 if (!now.isBefore(LocalTime.of(9, 15))
-                        && now.isBefore(LocalTime.of(9, 17))) {
+                        && now.isBefore(LocalTime.of(9, 20))) {
                     double previousClose = selection.getPreviousClose(symbol);
                     if (Double.isFinite(previousClose) && previousClose > 0.0) {
                         double changePercent = ((ltp - previousClose) / previousClose) * 100.0;
