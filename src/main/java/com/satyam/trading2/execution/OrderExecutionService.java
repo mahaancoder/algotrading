@@ -132,6 +132,8 @@ public class OrderExecutionService {
         // suffix), so per-strategy budgets are preserved.
         boolean misOnly = productToggleService.isMisOnlyMode();
         String positionStrategy = misOnly ? strategy + MIS_ONLY_SUFFIX : strategy;
+        ExecutionRoute route = kiteBrokerProvider.getDefaultRoute();
+        String brokerName = route.name();
 
         long preflightStartEpochMs = System.currentTimeMillis();
         log.info("[BUY-EXEC-OBS] PREFLIGHT_STARTED executionId={} symbol={} strategy={} broker={} qty={} entryPrice={} thread={}",
@@ -163,8 +165,6 @@ public class OrderExecutionService {
         // ===== GATE 4: ACCUMULATION CHECK =====
         // Accumulate only into a Kite-owned position. Any explicit legacy
         // non-Kite position blocks a new BUY rather than splitting inventory.
-        ExecutionRoute route = kiteBrokerProvider.getDefaultRoute();
-        String brokerName = route.name();
         Position existingPosition = findExistingPosition(symbol, positionStrategy, brokerName);
         if (hasExistingPositionOnAnotherBroker(symbol, positionStrategy, brokerName)) {
             recordBuyRejection(signal, executionId, symbol,
