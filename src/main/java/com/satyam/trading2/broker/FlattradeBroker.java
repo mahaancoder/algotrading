@@ -366,6 +366,47 @@ public class FlattradeBroker extends AbstractRestBroker {
         }
     }
 
+    @Override
+    public List<com.satyam.trading2.broker.model.BrokerOrderSnapshot> getOrderBookSnapshot() {
+        if (!flattradeConfig.isAuthenticated()) return null;
+        try {
+            Map<String, String> payload = new HashMap<>();
+            payload.put("uid", flattradeConfig.getUserId());
+            String body = norenBody(objectMapper.writeValueAsString(payload));
+            JsonNode rows = postForm(flattradeConfig.getBaseUrl() + "OrderBook", body, SLOW_REQUEST_TIMEOUT_MS);
+            if (rows == null || !rows.isArray()) return null;
+            List<com.satyam.trading2.broker.model.BrokerOrderSnapshot> result = new java.util.ArrayList<>();
+            for (JsonNode row : rows) {
+                String id = textOr(row, "norenordno", null);
+                if (id == null || id.trim().isEmpty()) return null;
+                String side = textOr(row, "trantype", "");
+                String product = textOr(row, "prd", "");
+                String status = textOr(row, "status", "");
+                String timestamp = textOr(row, "ordenttm",
+                        textOr(row, "norentm", textOr(row, "exch_tm", null)));
+                Integer filled = null;
+                String filledText = textOr(row, "fillshares", null);
+                if (filledText != null) {
+                    try { filled = (int) Math.round(Double.parseDouble(filledText)); }
+                    catch (NumberFormatException e) { return null; }
+                }
+                result.add(com.satyam.trading2.broker.model.BrokerOrderSnapshot.builder()
+                        .orderId(id)
+                        .transactionType("B".equalsIgnoreCase(side) ? "BUY"
+                                : "S".equalsIgnoreCase(side) ? "SELL" : side)
+                        .product("I".equalsIgnoreCase(product) ? "MIS" : product)
+                        .status(status)
+                        .orderTimestamp(timestamp)
+                        .filledQuantity(filled)
+                        .build());
+            }
+            return result;
+        } catch (Exception e) {
+            log.warn("[FlattradeBroker] Order book snapshot unavailable: {}", e.getMessage());
+            return null;
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────────────
     // getFunds — POST /Limits
     // ─────────────────────────────────────────────────────────────────────
