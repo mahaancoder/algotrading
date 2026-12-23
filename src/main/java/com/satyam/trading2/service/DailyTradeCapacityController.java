@@ -126,6 +126,9 @@ public class DailyTradeCapacityController {
         if (pendingOrder == null || pendingOrder.getOrderId() == null
                 || pendingOrder.getPositionType() != Position.PositionType.INTRADAY) return;
         pendingOrderTokens.remove(pendingOrder.getOrderId());
+        // A terminal partial fill still consumed one MIS entry; only zero-fill
+        // cancellation/rejection returns the slot.
+        if (pendingOrder.getFilledQty() > 0) completedOrderIds.add(pendingOrder.getOrderId());
     }
 
     public synchronized Map<String, Object> getStatus() {
@@ -197,11 +200,12 @@ public class DailyTradeCapacityController {
                 return false;
             }
             String status = order.getStatus() == null ? "" : order.getStatus().trim().toUpperCase(Locale.ROOT);
-            if ("COMPLETE".equals(status)) {
-                if (order.getQuantity() == null || order.getFilledQuantity() == null
-                        || order.getQuantity() <= 0 || !order.getQuantity().equals(order.getFilledQuantity())) {
+            Integer filled = order.getFilledQuantity();
+            if ("COMPLETE".equals(status) || (("CANCELLED".equals(status) || "REJECTED".equals(status))
+                    && filled != null && filled > 0)) {
+                if (filled == null || filled <= 0) {
                     ready = false;
-                    readinessMessage = "A completed Kite MIS BUY has an unverified full-fill quantity; daily capacity is fail-closed";
+                    readinessMessage = "A terminal Kite MIS BUY has an unverified fill quantity; daily capacity is fail-closed";
                     return false;
                 }
                 completed.add(id);
