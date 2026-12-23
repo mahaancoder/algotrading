@@ -201,6 +201,10 @@ public class StockSelectionService {
         return ltpMap.getOrDefault(symbol, 0.0);
     }
 
+    public double getPreviousClose(String symbol) {
+        return prevCloseMap.getOrDefault(symbol, 0.0);
+    }
+
     public int getPreviousCloseCount() {
         return prevCloseMap.size();
     }

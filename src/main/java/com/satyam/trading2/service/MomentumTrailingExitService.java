@@ -141,6 +141,9 @@ public class MomentumTrailingExitService {
     @Value("${momentum.trailing.action-interval-ms:1000}")
     private long actionIntervalMillis;
 
+    @Value("${momentum.trailing.triggered-profit-buffer-percent:0.5}")
+    private double triggeredProfitBufferPercent;
+
     @Value("${momentum.trailing.buy-cancel-retry-ms:5000}")
     private long buyCancelRetryMillis;
 
@@ -292,13 +295,19 @@ public class MomentumTrailingExitService {
         ThreadPoolExecutor executor = trailingManagementExecutor;
         if (executor == null || executor.isShutdown()) return;
         String key = position.compositeKey();
+        long submittedAt = System.currentTimeMillis();
         if (!queuedManagementKeys.add(key)) {
             if (urgent) dirtyManagementKeys.add(key);
+            log.info("[TRAILING-OBS] MANAGEMENT_COALESCED symbol={} urgent={} dirty={} activeWorkers={} queuedTasks={}",
+                    position.getSymbol(), urgent, dirtyManagementKeys.contains(key), executor.getActiveCount(), executor.getQueue().size());
             return;
         }
         try {
             executor.execute(new TrailingManagementTask(position, urgent,
-                    managementTaskSequence.incrementAndGet()));
+                    managementTaskSequence.incrementAndGet(), submittedAt));
+            log.info("[TRAILING-OBS] MANAGEMENT_QUEUED symbol={} urgent={} activeWorkers={} queuedTasks={} poolSize={}",
+                    position.getSymbol(), urgent, executor.getActiveCount(), executor.getQueue().size(),
+                    executor.getPoolSize());
         } catch (java.util.concurrent.RejectedExecutionException rejected) {
             queuedManagementKeys.remove(key);
             // The durable trigger remains latched; the periodic reconciliation
@@ -312,11 +321,13 @@ public class MomentumTrailingExitService {
         private final Position position;
         private final boolean urgent;
         private final long sequence;
+        private final long submittedAtEpochMs;
 
-        private TrailingManagementTask(Position position, boolean urgent, long sequence) {
+        private TrailingManagementTask(Position position, boolean urgent, long sequence, long submittedAtEpochMs) {
             this.position = position;
             this.urgent = urgent;
             this.sequence = sequence;
+            this.submittedAtEpochMs = submittedAtEpochMs;
         }
 
         @Override public int compareTo(TrailingManagementTask other) {
@@ -326,13 +337,21 @@ public class MomentumTrailingExitService {
 
         @Override public void run() {
             String key = position.compositeKey();
+            long workerStartedAt = System.currentTimeMillis();
+            log.info("[TRAILING-OBS] MANAGEMENT_WORKER_STARTED symbol={} urgent={} queueWaitMs={} activeWorkers={} queuedTasks={} thread={}",
+                    position.getSymbol(), urgent, workerStartedAt - submittedAtEpochMs,
+                    trailingManagementExecutor.getActiveCount(), trailingManagementExecutor.getQueue().size(),
+                    Thread.currentThread().getName());
             try {
                 processPositionManagement(position);
             } finally {
+                long finishedAt = System.currentTimeMillis();
                 queuedManagementKeys.remove(key);
-                if (dirtyManagementKeys.remove(key) && position.isOpen()) {
-                    enqueuePositionManagement(position, true);
-                }
+                boolean dirty = dirtyManagementKeys.remove(key);
+                log.info("[TRAILING-OBS] MANAGEMENT_WORKER_FINISHED symbol={} urgent={} totalDurationMs={} dirtyFollowUp={} activeWorkers={} queuedTasks={}",
+                        position.getSymbol(), urgent, finishedAt - workerStartedAt, dirty,
+                        trailingManagementExecutor.getActiveCount(), trailingManagementExecutor.getQueue().size());
+                if (dirty && position.isOpen()) enqueuePositionManagement(position, true);
             }
         }
     }
@@ -345,19 +364,34 @@ public class MomentumTrailingExitService {
                 || !MomentumTrailingPolicy.isStateStoreWritable(environment)) return;
         String today = LocalDate.now(ZONE).toString();
         Object lifecycleLock = SellLifecycleLockRegistry.lockFor(position);
+        long lockRequestedAt = System.currentTimeMillis();
         synchronized (lifecycleLock) {
-            stateRepository.restoreBuyOrderIds(position, today);
-            if (!MomentumTrailingPolicy.isManagedPosition(position, pendingOrderRepository)) return;
-            LocalTime now = LocalTime.now(ZONE);
-            LocalTime eodCutoff = parseTime(eodCutoffText, LocalTime.of(15, 0));
+            long lockAcquiredAt = System.currentTimeMillis();
+            log.info("[TRAILING-OBS] POSITION_LOCK_ACQUIRED symbol={} lockWaitMs={} thread={}",
+                    position.getSymbol(), lockAcquiredAt - lockRequestedAt, Thread.currentThread().getName());
+            String outcome = "COMPLETED";
             try {
-                // Serialize all paths for this position, while allowing independent
-                // symbols to progress on separate worker threads.
-                manageOne(position, now, eodCutoff);
-            } catch (Exception e) {
-                log.error("[MomentumTrailing] {} failed closed: {}", position.getSymbol(), e.getMessage(), e);
-                alert(position, "TRAILING_MANAGER_ERROR",
-                        "Exit manager failed; no replacement SELL was assumed. " + e.getMessage());
+                stateRepository.restoreBuyOrderIds(position, today);
+                if (!MomentumTrailingPolicy.isManagedPosition(position, pendingOrderRepository)) {
+                    outcome = "NOT_MANAGED";
+                    return;
+                }
+                LocalTime now = LocalTime.now(ZONE);
+                LocalTime eodCutoff = parseTime(eodCutoffText, LocalTime.of(15, 0));
+                try {
+                    // Serialize all paths for this position, while allowing independent
+                    // symbols to progress on separate worker threads.
+                    manageOne(position, now, eodCutoff);
+                } catch (Exception e) {
+                    outcome = "FAILED";
+                    log.error("[MomentumTrailing] {} failed closed: {}", position.getSymbol(), e.getMessage(), e);
+                    alert(position, "TRAILING_MANAGER_ERROR",
+                            "Exit manager failed; no replacement SELL was assumed. " + e.getMessage());
+                }
+            } finally {
+                log.info("[TRAILING-OBS] POSITION_MANAGEMENT_COMPLETED symbol={} outcome={} lockHoldMs={} thread={}",
+                        position.getSymbol(), outcome, System.currentTimeMillis() - lockAcquiredAt,
+                        Thread.currentThread().getName());
             }
         }
     }
@@ -805,6 +839,40 @@ public class MomentumTrailingExitService {
             manageExitOrder(position, state, ltp, breakEven, true);
             return;
         }
+        // A successful PUT response is only an acknowledgement. Do not publish
+        // amended prices as working until a fresh Kite order-book snapshot confirms
+        // the same broker order ID, quantity, trigger and limit.
+        if (state.getPendingModifyAt() > 0) {
+            Boolean confirmed = brokerOrderRouter.isStopLossAmendmentBrokerConfirmed(
+                    state.getExitOrderId(), state.getPendingTriggerPrice(),
+                    state.getPendingLimitPrice(), state.getWorkingOrderQuantity());
+            if (Boolean.TRUE.equals(confirmed)) {
+                state.setWorkingTriggerPrice(state.getPendingTriggerPrice());
+                state.setWorkingLimitPrice(state.getPendingLimitPrice());
+                state.setPendingTriggerPrice(0);
+                state.setPendingLimitPrice(0);
+                state.setPendingModifyAt(0);
+                state.setOrderResizeRequired(false);
+                stateRepository.save(state);
+                log.info("[MomentumTrailing] Broker confirmed SL amendment symbol={} orderId={} trigger={} limit={}",
+                        position.getSymbol(), state.getExitOrderId(),
+                        state.getWorkingTriggerPrice(), state.getWorkingLimitPrice());
+            } else if (confirmed == null) {
+                alert(position, "SL_AMENDMENT_CONFIRMATION_UNAVAILABLE",
+                        "Kite order-book confirmation is unavailable. The existing broker order remains authoritative; no further amendment will be sent.");
+                return;
+            } else if (System.currentTimeMillis() - state.getPendingModifyAt() < 3000L) {
+                return; // Allow Kite's order book to reflect the accepted amendment.
+            } else {
+                log.warn("[MomentumTrailing] Kite has not confirmed pending SL amendment; retrying only after fresh quote validation symbol={} orderId={} pendingTrigger={} pendingLimit={}",
+                        position.getSymbol(), state.getExitOrderId(),
+                        state.getPendingTriggerPrice(), state.getPendingLimitPrice());
+                state.setPendingTriggerPrice(0);
+                state.setPendingLimitPrice(0);
+                state.setPendingModifyAt(0);
+                stateRepository.save(state);
+            }
+        }
         if (working.getState() == com.satyam.trading2.datamodel.PendingOrderState.CANCELLED
                 || working.getState() == com.satyam.trading2.datamodel.PendingOrderState.REJECTED) {
             if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(position, state.getExitOrderId(), 3000L)) {
@@ -824,18 +892,43 @@ public class MomentumTrailingExitService {
                 || (state.getWorkingLimitPrice() > 0 && state.getWorkingLimitPrice() + 1.0e-9 < breakEven)
                 || (state.getWorkingTriggerPrice() > 0
                     && state.getDesiredTriggerPrice() > state.getWorkingTriggerPrice() + tickSize(position.getSymbol()) / 2.0)) {
-            if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(
-                    position, state.getExitOrderId(), 3000L)) {
-                alert(position, "TRAILING_STOP_REPLACE_BLOCKED",
-                        "Existing SELL has not reached a broker-confirmed terminal/reconciled state. Stop replacement is blocked.");
-                return;
-            }
-            clearCurrentExitOrder(position, state);
+            // Routine trailing changes amend the existing broker order. Never
+            // cancel/recreate a healthy protective SL-LIMIT merely because its
+            // trigger or limit has advanced.
             if (isExitTriggered(state)) {
                 manageExitOrder(position, state, LatestPriceHelper.getLatestPrice(position.getSymbol()), breakEven, true);
                 return;
             }
-            placeStop(position, state, breakEven, ltp);
+            PricePair amendedPrices = stopPrices(position.getSymbol(), state.getDesiredTriggerPrice(),
+                    state.getDesiredLimitPrice(), breakEven);
+            if (amendedPrices == null) {
+                alert(position, "TRAILING_STOP_MODIFY_PRICE_INVALID",
+                        "Cannot safely amend the existing SL-LIMIT without violating tick-size or net break-even constraints. Existing broker order remains untouched.");
+                return;
+            }
+            int amendedQuantity = position.getTotalQuantity();
+            long now = System.currentTimeMillis();
+            if (now - state.getLastModifyAttemptAt() < 2000L) return;
+            state.setLastModifyAttemptAt(now);
+            stateRepository.save(state);
+            long modifyStartedAt = System.currentTimeMillis();
+            boolean modified = brokerOrderRouter.modifyStopLossSell(position, state.getExitOrderId(),
+                    amendedPrices.trigger, amendedPrices.limit, amendedQuantity);
+            log.info("[TRAILING-OBS] KITE_SL_LIMIT_MODIFY_RESPONSE symbol={} orderId={} durationMs={} accepted={} qty={} trigger={} limit={}",
+                    position.getSymbol(), state.getExitOrderId(), System.currentTimeMillis() - modifyStartedAt,
+                    modified, amendedQuantity, amendedPrices.trigger, amendedPrices.limit);
+            if (!modified) {
+                alert(position, "TRAILING_STOP_MODIFY_FAILED",
+                        "Kite did not accept the in-place amendment after fresh LTP validation. Existing broker prices and order ID remain authoritative; a later pass may recalculate and retry.");
+                return;
+            }
+            // Persist the requested amendment separately. Working prices remain the
+            // last broker-confirmed values until the order book confirms this update.
+            state.setPendingTriggerPrice(amendedPrices.trigger);
+            state.setPendingLimitPrice(amendedPrices.limit);
+            state.setPendingModifyAt(System.currentTimeMillis());
+            state.setLastOrderActionAt(System.currentTimeMillis());
+            stateRepository.save(state);
         }
     }
 
@@ -937,8 +1030,14 @@ public class MomentumTrailingExitService {
                 return;
             }
             int quantity = position.getTotalQuantity();
+            long brokerCallStartedAt = System.currentTimeMillis();
+            log.info("[TRAILING-OBS] KITE_LIMIT_SELL_REQUEST symbol={} qty={} limit={} thread={}",
+                    position.getSymbol(), quantity, limit, Thread.currentThread().getName());
             String orderId = brokerOrderRouter.placeLimitSell(position, position.getSymbol(),
                     limit, quantity, false, position.getStrategy());
+            log.info("[TRAILING-OBS] KITE_LIMIT_SELL_RESPONSE symbol={} durationMs={} accepted={} orderId={}",
+                    position.getSymbol(), System.currentTimeMillis() - brokerCallStartedAt,
+                    orderId != null, orderId);
             if (orderId == null) {
                 alert(position, "AFTERNOON_LIMIT_SUBMISSION_FAILED",
                         "Broker did not confirm acceptance of the 14:00 afternoon SELL LIMIT.");
@@ -987,8 +1086,14 @@ public class MomentumTrailingExitService {
                 return;
             }
             int quantity = position.getTotalQuantity();
+            long brokerCallStartedAt = System.currentTimeMillis();
+            log.info("[TRAILING-OBS] KITE_SL_LIMIT_REQUEST symbol={} qty={} trigger={} limit={} thread={}",
+                    position.getSymbol(), quantity, prices.trigger, prices.limit, Thread.currentThread().getName());
             String orderId = brokerOrderRouter.placeStopLossSell(position, position.getSymbol(),
                     prices.trigger, prices.limit, quantity, position.getStrategy());
+            log.info("[TRAILING-OBS] KITE_SL_LIMIT_RESPONSE symbol={} durationMs={} accepted={} orderId={}",
+                    position.getSymbol(), System.currentTimeMillis() - brokerCallStartedAt,
+                    orderId != null, orderId);
             if (orderId == null) {
                 alert(position, "SL_LIMIT_SUBMISSION_FAILED",
                         "Broker did not confirm acceptance of the protective SELL SL-LIMIT order.");
@@ -1023,24 +1128,87 @@ public class MomentumTrailingExitService {
         if (state.getExitOrderId() != null) {
             ensurePendingOrderRecord(position, state);
         }
+
+        // Once a broker-native SELL SL-LIMIT has triggered and LTP falls below
+        // its limit, the resting order is no longer executable at the requested
+        // price. Retire it only after broker-confirmed cancellation and fill
+        // reconciliation, then let the existing trailing monitor wait for recovery.
+        if (trailingTriggered && !state.isEodExitRequested()
+                && state.isExitOrderIsStopLoss() && state.getExitOrderId() != null
+                && state.getWorkingLimitPrice() > 0
+                && ltp + 1.0e-9 < state.getWorkingLimitPrice()) {
+            String unmarketableOrderId = state.getExitOrderId();
+            double unmarketableLimit = state.getWorkingLimitPrice();
+            if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(
+                    position, unmarketableOrderId, 3000L)) {
+                alert(position, "TRAILING_SL_UNMARKETABLE_CANCEL_UNCONFIRMED",
+                        "LTP is below the protective SELL SL-LIMIT price, but broker cancellation/fill reconciliation is not confirmed. The existing order remains authoritative; no replacement SELL was submitted.");
+                return;
+            }
+            clearCurrentExitOrder(position, state);
+            synchronized (state) {
+                state.setPhase("WAITING_FOR_RECOVERY");
+                state.setLastOrderActionAt(System.currentTimeMillis());
+                stateRepository.save(state);
+            }
+            log.info("[MomentumTrailing] Unmarketable triggered SL cancelled; waiting for recovery {} orderId={} ltp={} oldLimit={} remainingQty={}",
+                    position.getSymbol(), unmarketableOrderId, ltp,
+                    unmarketableLimit, position.getTotalQuantity());
+            return;
+        }
+
+        // A triggered stop that was retired above remains in recovery mode. Re-arm
+        // the normal broker SL-LIMIT only after LTP has recovered far enough above
+        // the trailing trigger to satisfy Kite's SELL stop trigger-price clearance.
+        // Keep the original high-water mark and trailing levels; do not reset them.
+        if (trailingTriggered && !state.isEodExitRequested()
+                && state.getExitOrderId() == null
+                && "WAITING_FOR_RECOVERY".equals(state.getPhase())) {
+            double tick = tickSize(position.getSymbol());
+            double rearmThreshold = state.getDesiredTriggerPrice() + tick;
+            if (tick <= 0 || state.getDesiredTriggerPrice() <= 0
+                    || ltp + 1.0e-9 < rearmThreshold) {
+                return;
+            }
+            synchronized (state) {
+                state.setExitTriggered(false);
+                state.setPhase("ACTIVE");
+                state.setLastOrderActionAt(System.currentTimeMillis());
+                stateRepository.save(state);
+            }
+            log.info("[MomentumTrailing] Price recovered; re-arming protective SL {} ltp={} trigger={} threshold={}",
+                    position.getSymbol(), ltp, state.getDesiredTriggerPrice(), rearmThreshold);
+            ensureProtectiveStop(position, state, breakEven, ltp);
+            return;
+        }
+
+        double requiredExitFloor = requiredExitFloor(position, breakEven, trailingTriggered);
+        if (requiredExitFloor <= 0) {
+            alert(position, "TRIGGERED_PROFIT_FLOOR_UNAVAILABLE",
+                    "Cannot calculate the configured triggered-exit floor from a valid break-even and instrument tick size. No SELL was submitted.");
+            return;
+        }
+
         if (state.isExitOrderIsStopLoss() && state.getExitOrderId() != null
-                && state.getWorkingLimitPrice() + 1.0e-9 < breakEven) {
+                && state.getWorkingLimitPrice() + 1.0e-9 < requiredExitFloor) {
             if (!brokerOrderRouter.cancelAndConfirmSellForReplacement(
                     position, state.getExitOrderId(), 3000L)) {
-                alert(position, "BE_FLOOR_STOP_CANCEL_UNCONFIRMED",
-                        "Protective SELL limit is below the updated break-even floor, but broker cancellation/fill reconciliation is not confirmed. No replacement was submitted.");
+                alert(position, "EXIT_FLOOR_STOP_CANCEL_UNCONFIRMED",
+                        "Protective SELL limit is below the required exit floor, but broker cancellation/fill reconciliation is not confirmed. No replacement was submitted.");
                 return;
             }
             clearCurrentExitOrder(position, state);
         }
-        if (ltp + 1.0e-9 < breakEven) {
+        if (ltp + 1.0e-9 < requiredExitFloor) {
             if (!"EXIT_BLOCKED".equals(state.getPhase())) {
                 state.setPhase("EXIT_BLOCKED");
                 stateRepository.save(state);
             }
-            alert(position, trailingTriggered ? "TRAILING_EXIT_BELOW_BREAK_EVEN" : "EOD_EXIT_BELOW_BREAK_EVEN",
-                    "LTP is below estimated net break-even ₹" + String.format("%.2f", breakEven)
-                            + ". Strict protection is active: no lower SELL limit will be submitted. Position remains unresolved.");
+            alert(position, trailingTriggered ? "TRAILING_EXIT_BELOW_PROFIT_FLOOR" : "EOD_EXIT_BELOW_BREAK_EVEN",
+                    "LTP is below the required exit floor ₹" + String.format("%.2f", requiredExitFloor)
+                            + (trailingTriggered ? " (net break-even plus configured profit buffer)." :
+                            ". Strict break-even protection is active.")
+                            + " No lower SELL limit will be submitted; position remains unresolved.");
             return;
         }
 
@@ -1049,17 +1217,18 @@ public class MomentumTrailingExitService {
 
         // Do not churn an already-working LIMIT order. Reprice only when the market
         // has moved down enough that the current SELL limit is no longer competitive.
-        double desiredLimit = ceilToTick(position.getSymbol(), Math.max(breakEven, ltp));
-        if (desiredLimit < breakEven || desiredLimit <= 0) {
+        double desiredLimit = ceilToTick(position.getSymbol(), Math.max(requiredExitFloor, ltp));
+        if (desiredLimit < requiredExitFloor || desiredLimit <= 0) {
             alert(position, "EXIT_LIMIT_ROUNDING_BLOCKED",
-                    "Cannot round the exit limit to a valid tick without crossing net break-even.");
+                    "Cannot round the exit limit to a valid tick without crossing the required exit floor.");
             return;
         }
         double tick = tickSize(position.getSymbol());
         boolean needsReplacement = state.getExitOrderId() == null
                 || state.isExitOrderIsStopLoss()
                 || (state.getWorkingLimitPrice() > 0
-                    && desiredLimit < state.getWorkingLimitPrice() - Math.max(tick / 2.0, 0.000001));
+                    && (state.getWorkingLimitPrice() + 1.0e-9 < requiredExitFloor
+                        || desiredLimit < state.getWorkingLimitPrice() - Math.max(tick / 2.0, 0.000001)));
         if (state.getExitOrderId() != null) {
             PendingOrder working = pendingOrderRepository.findByBrokerAndBrokerOrderId(
                     brokerOrderRouter.brokerOf(position), state.getExitOrderId()).orElse(null);
@@ -1113,20 +1282,26 @@ public class MomentumTrailingExitService {
                         "Cannot submit the remaining-quantity SELL because the broker-specific net break-even estimate is unavailable.");
                 return;
             }
-            if (ltp + 1.0e-9 < currentBreakEven) {
+            double currentExitFloor = requiredExitFloor(position, currentBreakEven, trailingTriggered);
+            if (currentExitFloor <= 0) {
+                alert(position, "TRIGGERED_PROFIT_FLOOR_UNAVAILABLE",
+                        "Cannot calculate the refreshed exit floor. No SELL was submitted.");
+                return;
+            }
+            if (ltp + 1.0e-9 < currentExitFloor) {
                 synchronized (state) {
                     state.setPhase("EXIT_BLOCKED");
                     stateRepository.save(state);
                 }
-                alert(position, trailingTriggered ? "TRAILING_EXIT_BELOW_BREAK_EVEN" : "EOD_EXIT_BELOW_BREAK_EVEN",
-                        "LTP is below the refreshed net break-even floor ₹" + String.format("%.2f", currentBreakEven)
-                                + ". Strict protection is active; no lower SELL limit was submitted.");
+                alert(position, trailingTriggered ? "TRAILING_EXIT_BELOW_PROFIT_FLOOR" : "EOD_EXIT_BELOW_BREAK_EVEN",
+                        "LTP is below the refreshed exit floor ₹" + String.format("%.2f", currentExitFloor)
+                                + ". No lower SELL limit was submitted.");
                 return;
             }
-            double limit = ceilToTick(position.getSymbol(), Math.max(currentBreakEven, ltp));
-            if (limit <= 0 || limit + 1.0e-9 < currentBreakEven) {
+            double limit = ceilToTick(position.getSymbol(), Math.max(currentExitFloor, ltp));
+            if (limit <= 0 || limit + 1.0e-9 < currentExitFloor) {
                 alert(position, "EXIT_LIMIT_ROUNDING_BLOCKED",
-                        "Cannot round the exit limit to a valid tick without crossing the refreshed net break-even floor.");
+                        "Cannot round the exit limit to a valid tick without crossing the refreshed exit floor.");
                 return;
             }
             int remainingQuantity = position.getTotalQuantity();
@@ -1153,6 +1328,19 @@ public class MomentumTrailingExitService {
             }
             persistPendingOrder(position, orderId, limit, remainingQuantity);
         }
+    }
+
+    /**
+     * Trailing-triggered exits require a configurable profit buffer above the
+     * broker-specific net break-even. EOD exits retain the strict break-even floor
+     * so the buffer cannot prevent the configured end-of-day exit path.
+     */
+    private double requiredExitFloor(Position position, double breakEven, boolean trailingTriggered) {
+        if (!Double.isFinite(breakEven) || breakEven <= 0) return -1;
+        double bufferPercent = trailingTriggered ? triggeredProfitBufferPercent : 0.0;
+        if (!Double.isFinite(bufferPercent) || bufferPercent < 0 || bufferPercent > 5) return -1;
+        double rawFloor = breakEven * (1.0 + bufferPercent / 100.0);
+        return ceilToTick(position.getSymbol(), rawFloor);
     }
 
     private void clearCurrentExitOrder(Position position, MomentumTrailingState state) {

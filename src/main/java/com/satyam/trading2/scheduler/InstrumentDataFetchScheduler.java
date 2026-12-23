@@ -1,7 +1,5 @@
 package com.satyam.trading2.scheduler;
 
-import com.satyam.trading2.config.KiteConfig;
-import com.satyam.trading2.infrastructure.ratelimit.RateLimiter;
 import com.satyam.trading2.datamodel.Instrument;
 import com.satyam.trading2.datamodel.Nifty500Stocks;
 import com.satyam.trading2.service.*;
@@ -10,8 +8,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.satyam.trading2.datamodel.Nifty500Stocks.*;
 
@@ -20,17 +18,9 @@ import static com.satyam.trading2.datamodel.Nifty500Stocks.*;
 public class InstrumentDataFetchScheduler {
 
     private final OrderServiceV2 orderServiceV2;
-    private final EMAService emaService;
-    private final RelativeStrengthService relativeStrengthService;
     private final StockSelectionService stockSelectionService;
-    private final KiteConfig kiteConfig;
-    private final RateLimiter rateLimiter;
 
 
-    @Scheduled(cron = "0 03 09 * * MON-FRI", zone = "Asia/Kolkata")
-    public void fetchInstrumentsTokenCircuitLimitTodayOpen() {
-        fetchInstrumentTokenCircuitLimitsTodayOpen();
-    }
 
     @Scheduled(cron = "0 10 09 * * MON-FRI", zone = "Asia/Kolkata")
     public void fetchPreviousCloseData() {
@@ -38,7 +28,8 @@ public class InstrumentDataFetchScheduler {
     }
 
 
-    public void fetchInstrumentTokenCircuitLimitsTodayOpen(){
+    @Scheduled(cron = "0 03 09 * * MON-FRI", zone = "Asia/Kolkata")
+    public void fetchInstrumentTokensAndCircuitLimits(){
         // Step 1: Load basic instrument data from /instruments endpoint
         List<Instrument> instrumentList = orderServiceV2.populateInstrumentsData();
         instrumentList.forEach(instrument -> {
@@ -46,12 +37,9 @@ public class InstrumentDataFetchScheduler {
                 Nifty500Stocks.Nifty500tokenToInstrument.put(Long.valueOf(instrument.getInstrumentToken()), instrument);
                 Nifty500Stocks.Nifty500SymbolToInstrument.put(instrument.getTradingSymbol(), instrument);
 
-                // Step 1.5: Populate EMA service and RelativeStrengthService with instrument tokens
-                Nifty500Stocks.setInstrumentToken(instrument.getTradingSymbol(), instrument.getInstrumentToken());
-                relativeStrengthService.setInstrumentToken(instrument.getTradingSymbol(), instrument.getInstrumentToken());
             }
         });
-        fetchCircuitLimitsAndTodayOpenPrice();
+        fetchCircuitLimits();
     }
 
     public void loadPreviousCloseForNIfty500(Set<Long> symbols) {
@@ -169,33 +157,11 @@ public class InstrumentDataFetchScheduler {
         return resolved;
     }
 
-    private Map<String, Double> extractedYesterdayHigh(List<String> newSymbols) throws InterruptedException {
-        Map<String, Double> yesterdayHighPrices = new HashMap<>();
-
-        System.out.println("🔍 Attempting to fetch yesterday's high for " + newSymbols.size() + " symbols...");
-
-        for(int i=0;i<3;i++) {
-            System.out.println("   Attempt " + (i+1) + " of 3...");
-            yesterdayHighPrices = orderServiceV2.getYesterdayHighPrices(newSymbols);
-
-            if(!yesterdayHighPrices.isEmpty()) {
-                System.out.println("   ✅ Got " + yesterdayHighPrices.size() + " yesterday's high prices on attempt " + (i+1));
-                return yesterdayHighPrices;
-            }
-
-            System.out.println("   ⚠️ Attempt " + (i+1) + " returned empty, retrying...");
-            Thread.sleep(2000);
-        }
-
-        System.err.println("   ❌ All 3 attempts failed - returning empty map");
-        return yesterdayHighPrices;
-    }
-
     /**
-     * Enrich instrument data with circuit limits and OHLC from /quote API
+     * Enrich instrument data with circuit limits from /quote API
      * Fetches data in batches to respect API rate limits
      */
-    private void fetchCircuitLimitsAndTodayOpenPrice() {
+    private void fetchCircuitLimits() {
         List<String> symbols = new ArrayList<>(Nifty500Stocks.Nifty500SymbolToInstrument.keySet());
 
         // Process in batches of 200 symbols to avoid URL length limits
@@ -220,7 +186,6 @@ public class InstrumentDataFetchScheduler {
                     if (existing != null) {
                         existing.setUpperCircuitLimit(quoteInstrument.getUpperCircuitLimit());
                         existing.setLowerCircuitLimit(quoteInstrument.getLowerCircuitLimit());
-                        existing.setTodayOpenPrice(quoteInstrument.getTodayOpenPrice());
                         enrichedCount.getAndIncrement();
                     }
                 });
@@ -233,7 +198,7 @@ public class InstrumentDataFetchScheduler {
                 System.err.println("⚠️ Failed to fetch quote data for batch " + (i/batchSize + 1) + ": " + e.getMessage());
             }
         }
-        System.out.println("📊 Enriched " + enrichedCount + " instruments with circuit limits and OHLC data");
+        System.out.println("📊 Enriched " + enrichedCount + " instruments with circuit limits");
     }
 
 }

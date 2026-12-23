@@ -5,12 +5,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 public class Nifty500Stocks {
     public static final Map<Long, Instrument> Nifty500tokenToInstrument = new HashMap<>();
     public static final Map<String, Instrument> Nifty500SymbolToInstrument = new HashMap<>();
-    public static final Map<String, String> instrumentTokenMap = new ConcurrentHashMap<>();
     public static List<String> tradingSymbols = new ArrayList<>();
 
     static {
@@ -413,7 +411,6 @@ public class Nifty500Stocks {
         tradingSymbols.add("ONGC");
         tradingSymbols.add("PAGEIND");
         tradingSymbols.add("PARADEEP");
-        tradingSymbols.add("PATANJALI");
         tradingSymbols.add("PAYTM");
         tradingSymbols.add("PCBL");
         tradingSymbols.add("PERSISTENT");
@@ -579,9 +576,6 @@ public class Nifty500Stocks {
         return Nifty500tokenToInstrument.get(token).getTradingSymbol();
     }
 
-    public static void setInstrumentToken(String symbol, String token) {
-        instrumentTokenMap.put(symbol, token);
-    }
 
     public static Instrument getInstrumentFromToken(Long token) {
         return Nifty500tokenToInstrument.get(token);

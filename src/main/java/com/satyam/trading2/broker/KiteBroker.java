@@ -101,11 +101,21 @@ public class KiteBroker implements Broker {
 
     @Override
     public void modifyOrder(String brokerOrderId, OrderRequest request) {
-        // Kite has no direct modify in OrderServiceV2; cancel + re-place is the existing pattern
-        // (updateTargetOrder does cancel+replace internally). For now, delegate to cancel.
-        // Full modify support can be added when needed.
-        log.warn("[KiteBroker] modifyOrder called for {} — falling back to cancel (no direct modify yet)", brokerOrderId);
-        orderServiceV2.cancelOrder(brokerOrderId);
+        if (request == null || request.getTransactionType() != TransactionType.SELL) {
+            throw new IllegalArgumentException("Kite in-place modify is restricted to an explicit SELL request");
+        }
+        String orderType = mapOrderType(request.getOrderType());
+        String product = mapProductType(request.getProductType());
+        double trigger = request.getTriggerPrice() != null ? request.getTriggerPrice() : 0.0;
+        boolean modified = orderServiceV2.modifyRoutedSellOrder(
+                brokerOrderId, request.getSymbol(), product, orderType,
+                request.getQuantity(), request.getPrice(), trigger);
+        if (!modified) {
+            throw new IllegalStateException("Kite did not confirm in-place modification for orderId=" + brokerOrderId
+                    + "; existing order ID is retained and must be reconciled before another action");
+        }
+        log.info("[KiteBroker] In-place SELL modification accepted orderId={} symbol={} qty={} type={} trigger={} price={}",
+                brokerOrderId, request.getSymbol(), request.getQuantity(), orderType, trigger, request.getPrice());
     }
 
     @Override
