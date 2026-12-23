@@ -203,7 +203,8 @@ public class AuthController {
             flattradeBroker.ifPresent(b -> {
                 try {
                     b.startOrderUpdates();
-                    log.info("[AuthController] FlatTrade order updates started");
+                    b.reconcileOrders();
+                    log.info("[AuthController] FlatTrade order updates started and initial reconciliation completed");
                 } catch (Exception e) {
                     log.error("[AuthController] Failed to start FlatTrade order updates: {}", e.getMessage(), e);
                 }
