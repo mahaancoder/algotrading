@@ -244,6 +244,11 @@ public class FlattradeBroker extends AbstractRestBroker {
 
     @Override
     public void modifyOrder(String brokerOrderId, OrderRequest request) {
+        if (request != null && request.getTransactionType() == TransactionType.SELL
+                && !SellOrderAuthorizationContext.isAuthorized()) {
+            log.error("[FlattradeBroker] Refusing direct SELL modification outside BrokerOrderRouter.");
+            return;
+        }
         String unsupported = unsupportedOrderReason(request);
         if (unsupported != null) {
             log.warn("[FlattradeBroker] Refusing unsupported modify: {}", unsupported);
@@ -268,6 +273,9 @@ public class FlattradeBroker extends AbstractRestBroker {
                             request.getTransactionType() == TransactionType.BUY);
             payload.put("prc", mprc);
             payload.put("prctyp", toFlattradeOrderType(request.getOrderType()));
+            if (request.getOrderType() == OrderType.STOP_LOSS) {
+                payload.put("trgprc", toTickPriceNearest(request.getSymbol(), request.getTriggerPrice()));
+            }
             payload.put("ret", "DAY");
 
             String jData = objectMapper.writeValueAsString(payload);
