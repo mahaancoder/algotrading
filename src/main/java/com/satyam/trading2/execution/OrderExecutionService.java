@@ -134,8 +134,8 @@ public class OrderExecutionService {
         String positionStrategy = misOnly ? strategy + MIS_ONLY_SUFFIX : strategy;
 
         long preflightStartEpochMs = System.currentTimeMillis();
-        log.info("[BUY-EXEC-OBS] PREFLIGHT_STARTED executionId={} symbol={} strategy={} broker=KITE qty={} entryPrice={} thread={}",
-                executionId, symbol, positionStrategy, qty, entry, Thread.currentThread().getName());
+        log.info("[BUY-EXEC-OBS] PREFLIGHT_STARTED executionId={} symbol={} strategy={} broker={} qty={} entryPrice={} thread={}",
+                executionId, symbol, positionStrategy, brokerName, qty, entry, Thread.currentThread().getName());
 
         DipState state = dipAccumulatorService.get(symbol, positionStrategy);
 
@@ -198,7 +198,7 @@ public class OrderExecutionService {
             return null;
         }
 
-        // ===== STEP 2: KITE-ONLY EXECUTION =====
+        // ===== STEP 2: BROKER EXECUTION =====
         // Multi-broker group routing is intentionally removed. Existing non-Kite
         // positions are rejected above rather than silently split across brokers.
         Broker broker = kiteBrokerProvider.getBroker(route);
@@ -260,7 +260,7 @@ public class OrderExecutionService {
                 riskManager.releaseCapital(strategy, actualCapital, brokerName);
                 riskManager.releaseCapitalForSymbol(symbol, actualCapital);
                 signalAnalyticsService.recordSignal(signal, false,
-                        "Daily MIS BUY capacity exhausted or Kite order-book reconciliation unavailable", actualCapital);
+                        "Daily MIS BUY capacity exhausted or broker order-book reconciliation unavailable", actualCapital);
                 return null;
             }
         }
@@ -268,9 +268,9 @@ public class OrderExecutionService {
         com.satyam.trading2.service.DailyTradeCapacityController.Reservation finalCapacityReservation = capacityReservation;
         boolean brokerSubmissionAttempted = false;
         long preflightEndEpochMs = System.currentTimeMillis();
-        log.info("[BUY-EXEC-OBS] PREFLIGHT_PASSED executionId={} symbol={} preflightDurationMs={} capital={} product={} broker=KITE",
+        log.info("[BUY-EXEC-OBS] PREFLIGHT_PASSED executionId={} symbol={} preflightDurationMs={} capital={} product={} broker={}",
                 executionId, symbol, preflightEndEpochMs - preflightStartEpochMs, actualCapital,
-                isHolding ? "CNC" : "MIS");
+                isHolding ? "CNC" : "MIS", brokerName);
 
         try {
             // ===== STEP 4: BUILD ORDER REQUEST =====
@@ -317,7 +317,7 @@ public class OrderExecutionService {
             }
 
             String brokerOrderId = response.getBrokerOrderId();
-            if (finalCapacityReservation != null) dailyTradeCapacityController.bindAcceptedOrder(finalCapacityReservation.getToken(), brokerOrderId);
+            if (finalCapacityReservation != null) dailyTradeCapacityController.bindAcceptedOrder(finalCapacityReservation.getToken(), brokerName, brokerOrderId);
 
             // ===== STEP 6: CREATE PENDING ORDER (broker-aware) =====
             // positionStrategy carries the #MIS suffix in MIS-only mode so the fill
