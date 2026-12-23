@@ -22,10 +22,10 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * Kite-only order placement/cancellation guard used by trailing and target
- * schedulers. Every SELL is authorized against fresh Kite inventory and the
- * broker order book. Non-Kite SELL execution intentionally fails closed in this
- * phase; other broker integrations are out of scope.
+ * Broker-aware order placement/cancellation guard used by trailing and target
+ * schedulers. Every SELL is authorized against fresh inventory from the broker
+ * owning the position plus all locally reserved SELL remainders. There is no
+ * cross-broker fallback.
  */
 @Component
 @RequiredArgsConstructor
