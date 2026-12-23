@@ -167,7 +167,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             String jData = objectMapper.writeValueAsString(payload);
             String body = norenBody(jData);
 
-            JsonNode resp = postForm(flattradeConfig.getBaseUrl() + "PlaceOrder", body);
+            JsonNode resp = postFlattrade(flattradeConfig.getBaseUrl() + "PlaceOrder", body);
             String stat = textOr(resp, "stat", "");
             String raw = resp.toString();
 
@@ -256,6 +256,7 @@ public class FlattradeBroker extends AbstractRestBroker {
         try {
             Map<String, String> payload = new HashMap<>();
             payload.put("uid", flattradeConfig.getUserId());
+            payload.put("actid", flattradeConfig.getActid());
             payload.put("norenordno", brokerOrderId);
             payload.put("exch", request.getExchange() != null ? request.getExchange() : "NSE");
             payload.put("tsym", toFlattradeSymbol(request.getSymbol()));
@@ -1077,6 +1078,15 @@ public class FlattradeBroker extends AbstractRestBroker {
      * "jData is not valid json object". jKey (the token) is alphanumeric and is
      * likewise sent as-is.
      */
+    private JsonNode postFlattrade(String url, String body) throws Exception {
+        // FlatTrade Pi sends jData=<json>&jKey=<token> using application/json.
+        return postJson(url, body, "application/json", null);
+    }
+
+    private JsonNode postFlattrade(String url, String body, long timeoutMs) throws Exception {
+        return postJson(url, body, "application/json", null, timeoutMs);
+    }
+
     private String norenBody(String jData) {
         return "jData=" + jData + "&jKey=" + flattradeConfig.getAccessToken();
     }
