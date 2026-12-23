@@ -374,7 +374,7 @@ public class OrderCompletionProcessor {
 
             } else {
                 // ===== INTRADAY / MIS: Single target sell order (existing logic) =====
-                double target = newAvg * 1.01; // Standard MIS LIMIT target: 1% above blended execution price.
+                double target = com.satyam.trading2.helpers.TargetMultiplierHelper.calculateTargetPrice(newAvg, false);
                 String timeWindow = com.satyam.trading2.helpers.TargetMultiplierHelper.getCurrentTimeWindow();
 //                System.out.println("🎯 [OrderCompletionProcessor] Target for " + pendingOrder.getSymbol()
 //                        + " route=" + routeOf(position) + " - Window: " + timeWindow + ", Target: ₹" + String.format("%.2f", target));

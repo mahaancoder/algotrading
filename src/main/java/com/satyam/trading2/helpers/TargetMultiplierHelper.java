@@ -33,7 +33,7 @@ public class TargetMultiplierHelper {
         }
         // 10:15 - 10:30 AM
         else if (now.isBefore(LocalTime.of(10, 30))) {
-            return 0.7;
+            return 0.8;
         }
         // 10:30 - 11:00 AM
         else if (now.isBefore(LocalTime.of(11, 0))) {
