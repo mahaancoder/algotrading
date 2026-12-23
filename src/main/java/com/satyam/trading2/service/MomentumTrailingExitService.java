@@ -287,6 +287,7 @@ public class MomentumTrailingExitService {
     }
 
     private void enqueuePositionManagement(Position position, boolean urgent) {
+        if (!isMomentumTrailingExitManagerEnabled()) return;
         if (position == null || position.compositeKey() == null) return;
         ThreadPoolExecutor executor = trailingManagementExecutor;
         if (executor == null || executor.isShutdown()) return;
