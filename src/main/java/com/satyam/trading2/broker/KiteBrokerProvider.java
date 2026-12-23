@@ -5,7 +5,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.Locale;
-import java.util.Optional;
+import org.springframework.beans.factory.ObjectProvider;
 
 /** Resolves an explicitly configured broker route; never silently falls back. */
 @Service
@@ -13,7 +13,7 @@ import java.util.Optional;
 public class KiteBrokerProvider {
 
     private final KiteBroker kiteBroker;
-    private final Optional<FlattradeBroker> flattradeBroker;
+    private final ObjectProvider<FlattradeBroker> flattradeBroker;
 
     @Value("${broker.execution.default-route:KITE}")
     private String defaultRoute;
@@ -34,7 +34,7 @@ public class KiteBrokerProvider {
         if (route == null) return null;
         switch (route) {
             case KITE: return kiteBroker;
-            case FLATTRADE: return flattradeBroker.orElse(null);
+            case FLATTRADE: return flattradeBroker.getIfAvailable();
             default: return null;
         }
     }
