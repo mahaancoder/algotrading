@@ -109,10 +109,15 @@ public class DailyTradeCapacityController {
     }
 
     public synchronized void bindAcceptedOrder(String token, String brokerOrderId) {
+        bindAcceptedOrder(token, "KITE", brokerOrderId);
+    }
+
+    public synchronized void bindAcceptedOrder(String token, String broker, String brokerOrderId) {
         if (token == null || DISABLED_RESERVATION.equals(token)) return;
         if (brokerOrderId == null || brokerOrderId.trim().isEmpty()) return;
         unboundReservations.remove(token);
-        if (!completedOrderIds.contains(brokerOrderId)) pendingOrderTokens.put(brokerOrderId, token);
+        String key = (broker == null ? "KITE" : broker.toUpperCase(Locale.ROOT)) + "::" + brokerOrderId;
+        if (!completedOrderIds.contains(key)) pendingOrderTokens.put(key, token);
     }
 
     /** Called only for a broker-confirmed fully completed MIS BUY. */
@@ -121,18 +126,24 @@ public class DailyTradeCapacityController {
                 || pendingOrder.getOrderId() == null
                 || !pendingOrder.isCompleted()
                 || pendingOrder.getFilledQty() != pendingOrder.getRequestQty()) return;
-        pendingOrderTokens.remove(pendingOrder.getOrderId());
-        completedOrderIds.add(pendingOrder.getOrderId());
+        String broker = pendingOrder.getBroker() != null ? pendingOrder.getBroker()
+                : pendingOrder.getExecutionRoute() != null ? pendingOrder.getExecutionRoute().name() : "KITE";
+        String key = broker.toUpperCase(Locale.ROOT) + "::" + pendingOrder.getOrderId();
+        pendingOrderTokens.remove(key);
+        completedOrderIds.add(key);
     }
 
     /** Release a temporary slot only after a broker-confirmed terminal BUY state. */
     public synchronized void onBuyTerminal(PendingOrder pendingOrder) {
         if (pendingOrder == null || pendingOrder.getOrderId() == null
                 || pendingOrder.getPositionType() != Position.PositionType.INTRADAY) return;
-        pendingOrderTokens.remove(pendingOrder.getOrderId());
+        String broker = pendingOrder.getBroker() != null ? pendingOrder.getBroker()
+                : pendingOrder.getExecutionRoute() != null ? pendingOrder.getExecutionRoute().name() : "KITE";
+        String key = broker.toUpperCase(Locale.ROOT) + "::" + pendingOrder.getOrderId();
+        pendingOrderTokens.remove(key);
         // A terminal partial fill still consumed one MIS entry; only zero-fill
         // cancellation/rejection returns the slot.
-        if (pendingOrder.getFilledQty() > 0) completedOrderIds.add(pendingOrder.getOrderId());
+        if (pendingOrder.getFilledQty() > 0) completedOrderIds.add(key);
     }
 
     public synchronized Map<String, Object> getStatus() {
