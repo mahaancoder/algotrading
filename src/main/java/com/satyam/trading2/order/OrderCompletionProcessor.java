@@ -127,21 +127,30 @@ public class OrderCompletionProcessor {
                 qty, price, isHolding, broker, route, null);
     }
 
-    private boolean isKitePendingOrder(PendingOrder pendingOrder) {
+    private boolean isSupportedPendingOrder(PendingOrder pendingOrder) {
         if (pendingOrder == null) return false;
-        if (pendingOrder.getExecutionRoute() != null
-                && pendingOrder.getExecutionRoute() != com.satyam.trading2.broker.ExecutionRoute.KITE) {
-            return false;
-        }
+        com.satyam.trading2.broker.ExecutionRoute route = pendingOrder.getExecutionRoute();
         String broker = pendingOrder.getBroker();
-        return broker == null || broker.trim().isEmpty() || "KITE".equalsIgnoreCase(broker);
+        if (route == null && (broker == null || broker.trim().isEmpty())) {
+            route = com.satyam.trading2.broker.ExecutionRoute.KITE; // legacy rows
+        }
+        if (route == null && broker != null) {
+            try {
+                route = com.satyam.trading2.broker.ExecutionRoute.valueOf(broker.trim().toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                return false;
+            }
+        }
+        if (route == null) return false;
+        return route == com.satyam.trading2.broker.ExecutionRoute.KITE
+                || route == com.satyam.trading2.broker.ExecutionRoute.FLATTRADE;
     }
 
     public void onBuyCompleted(PendingOrder pendingOrder) throws IOException {
         try {
             String orderId = pendingOrder.getOrderId();
-            if (!isKitePendingOrder(pendingOrder)) {
-                System.err.println("🛑 Refusing to apply BUY completion with non-Kite/unknown broker metadata: "
+            if (!isSupportedPendingOrder(pendingOrder)) {
+                System.err.println("🛑 Refusing to apply BUY completion with unsupported/unknown broker metadata: "
                         + pendingOrder.getBroker() + " route=" + pendingOrder.getExecutionRoute());
                 return;
             }
