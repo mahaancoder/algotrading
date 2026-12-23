@@ -226,7 +226,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             String jData = objectMapper.writeValueAsString(payload);
             String body = norenBody(jData);
 
-            JsonNode resp = postForm(flattradeConfig.getBaseUrl() + "CancelOrder", body);
+            JsonNode resp = postFlattrade(flattradeConfig.getBaseUrl() + "CancelOrder", body);
             String stat = textOr(resp, "stat", "");
             if ("Ok".equals(stat)) {
                 log.info("[FlattradeBroker] Order cancelled: {}", brokerOrderId);
@@ -273,7 +273,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             String jData = objectMapper.writeValueAsString(payload);
             String body = norenBody(jData);
 
-            JsonNode resp = postForm(flattradeConfig.getBaseUrl() + "ModifyOrder", body);
+            JsonNode resp = postFlattrade(flattradeConfig.getBaseUrl() + "ModifyOrder", body);
             String stat = textOr(resp, "stat", "");
             if ("Ok".equals(stat)) {
                 log.info("[FlattradeBroker] Order modified: {}", brokerOrderId);
@@ -303,7 +303,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             String jData = objectMapper.writeValueAsString(payload);
             String body = norenBody(jData);
 
-            JsonNode resp = postForm(flattradeConfig.getBaseUrl() + "SingleOrdStatus", body);
+            JsonNode resp = postFlattrade(flattradeConfig.getBaseUrl() + "SingleOrdStatus", body);
             String stat = textOr(resp, "stat", "");
             if ("Not_Ok".equals(stat)) {
                 log.warn("[FlattradeBroker] getOrderStatus failed: {} → {}", brokerOrderId, textOr(resp, "emsg", ""));
@@ -324,7 +324,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             Map<String, String> payload = new HashMap<>();
             payload.put("uid", flattradeConfig.getUserId());
             payload.put("norenordno", brokerOrderId);
-            JsonNode resp = postForm(flattradeConfig.getBaseUrl() + "SingleOrdStatus",
+            JsonNode resp = postFlattrade(flattradeConfig.getBaseUrl() + "SingleOrdStatus",
                     norenBody(objectMapper.writeValueAsString(payload)));
             if ("Not_Ok".equals(textOr(resp, "stat", ""))) return null;
             for (String field : new String[]{"fillshares", "filled_quantity", "filled_qty", "flqty"}) {
@@ -352,7 +352,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             Map<String, String> payload = new HashMap<>();
             payload.put("uid", flattradeConfig.getUserId());
             payload.put("norenordno", brokerOrderId);
-            JsonNode resp = postForm(flattradeConfig.getBaseUrl() + "SingleOrdStatus",
+            JsonNode resp = postFlattrade(flattradeConfig.getBaseUrl() + "SingleOrdStatus",
                     norenBody(objectMapper.writeValueAsString(payload)));
             if ("Not_Ok".equals(textOr(resp, "stat", ""))) return null;
             for (String field : new String[]{"avgprc", "average_price", "avg_price", "averagePrice"}) {
@@ -374,7 +374,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             Map<String, String> payload = new HashMap<>();
             payload.put("uid", flattradeConfig.getUserId());
             String body = norenBody(objectMapper.writeValueAsString(payload));
-            JsonNode rows = postForm(flattradeConfig.getBaseUrl() + "OrderBook", body, SLOW_REQUEST_TIMEOUT_MS);
+            JsonNode rows = postFlattrade(flattradeConfig.getBaseUrl() + "OrderBook", body, SLOW_REQUEST_TIMEOUT_MS);
             if (rows == null || !rows.isArray()) return null;
             List<com.satyam.trading2.broker.model.BrokerOrderSnapshot> result = new java.util.ArrayList<>();
             for (JsonNode row : rows) {
@@ -426,7 +426,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             payload.put("actid", flattradeConfig.getActid());
             if (holding) {
                 payload.put("prd", "C");
-                JsonNode rows = postForm(flattradeConfig.getBaseUrl() + "Holdings",
+                JsonNode rows = postFlattrade(flattradeConfig.getBaseUrl() + "Holdings",
                         norenBody(objectMapper.writeValueAsString(payload)), SLOW_REQUEST_TIMEOUT_MS);
                 if (!rows.isArray()) return null;
                 for (JsonNode row : rows) {
@@ -452,7 +452,7 @@ public class FlattradeBroker extends AbstractRestBroker {
                 return 0;
             }
 
-            JsonNode rows = postForm(flattradeConfig.getBaseUrl() + "PositionBook",
+            JsonNode rows = postFlattrade(flattradeConfig.getBaseUrl() + "PositionBook",
                     norenBody(objectMapper.writeValueAsString(payload)));
             if (!rows.isArray()) return null;
             for (JsonNode row : rows) {
@@ -499,7 +499,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             String jData = objectMapper.writeValueAsString(payload);
             String body = norenBody(jData);
 
-            JsonNode resp = postForm(flattradeConfig.getBaseUrl() + "Limits", body, SLOW_REQUEST_TIMEOUT_MS);
+            JsonNode resp = postFlattrade(flattradeConfig.getBaseUrl() + "Limits", body, SLOW_REQUEST_TIMEOUT_MS);
             // Diagnostic: print the raw Limits response so a ₹0 dashboard can be
             // traced to an API error vs. a field-name mismatch (does NOT include
             // the jKey — only the balance payload).
@@ -608,7 +608,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             payload.put("actid", flattradeConfig.getActid());
             payload.put("prd", "C");
             String jData = objectMapper.writeValueAsString(payload);
-            JsonNode response = postForm(flattradeConfig.getBaseUrl() + "Holdings",
+            JsonNode response = postFlattrade(flattradeConfig.getBaseUrl() + "Holdings",
                     norenBody(jData), SLOW_REQUEST_TIMEOUT_MS);
             if (response == null || !response.isArray()) {
                 log.error("[FlattradeBroker] Morning holdings refresh failed: /Holdings response is not an array: {}",
@@ -678,7 +678,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             String posJData = objectMapper.writeValueAsString(posPayload);
             String posBody = norenBody(posJData);
 
-            JsonNode posResp = postForm(flattradeConfig.getBaseUrl() + "PositionBook", posBody);
+            JsonNode posResp = postFlattrade(flattradeConfig.getBaseUrl() + "PositionBook", posBody);
             if (posResp.isArray()) {
                 log.info("[FlattradeBroker] Reconciliation: {} open positions from Flattrade", posResp.size());
                 syncPositionsIntoManager(posResp);
@@ -690,7 +690,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             String ordJData = objectMapper.writeValueAsString(ordPayload);
             String ordBody = norenBody(ordJData);
 
-            JsonNode ordResp = postForm(flattradeConfig.getBaseUrl() + "OrderBook", ordBody);
+            JsonNode ordResp = postFlattrade(flattradeConfig.getBaseUrl() + "OrderBook", ordBody);
             if (ordResp.isArray()) {
                 log.info("[FlattradeBroker] Reconciliation: {} orders from Flattrade order book", ordResp.size());
                 // TODO: match each order's norenordno against PendingOrderRepository
@@ -708,7 +708,7 @@ public class FlattradeBroker extends AbstractRestBroker {
             String holdJData = objectMapper.writeValueAsString(holdPayload);
             String holdBody = norenBody(holdJData);
 
-            JsonNode holdResp = postForm(flattradeConfig.getBaseUrl() + "Holdings", holdBody, SLOW_REQUEST_TIMEOUT_MS);
+            JsonNode holdResp = postFlattrade(flattradeConfig.getBaseUrl() + "Holdings", holdBody, SLOW_REQUEST_TIMEOUT_MS);
             if (holdResp.isArray()) {
                 log.info("[FlattradeBroker] Reconciliation: {} demat holdings from Flattrade", holdResp.size());
                 syncHoldingsIntoManager(holdResp);
