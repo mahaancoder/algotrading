@@ -67,9 +67,8 @@ public class DailyTradeCapacityController {
         } catch (Exception e) {
             enabled = true;
             dailyTradeLimit = DEFAULT_DAILY_TRADE_LIMIT;
-            carryoverPercentage = 25.0;
             ready = false;
-            readinessMessage = "Capacity settings file is invalid; configure funds and percentage again";
+            readinessMessage = "Capacity settings file is invalid; configure the daily MIS trade limit again";
             LOG.log(Level.SEVERE, "[DailyCapacity] Cannot read saved settings; BUY capacity remains fail-closed", e);
         }
     }
@@ -90,7 +89,7 @@ public class DailyTradeCapacityController {
         int used = completedOrderIds.size() + pendingOrderTokens.size() + unboundReservations.size();
         if (maximum <= 0 || used >= maximum) {
             LOG.warning("[DailyCapacity] BUY blocked: used=" + used + " max=" + maximum
-                    + " dailyFunds=" + dailyFunds + " carryover=" + carryoverPercentage + "%");
+                    );
             return new Reservation(false, null);
         }
         String token = UUID.randomUUID().toString();
