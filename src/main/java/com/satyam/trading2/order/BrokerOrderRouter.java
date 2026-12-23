@@ -362,9 +362,8 @@ public class BrokerOrderRouter {
 
     /** True only when the owning broker adapter explicitly supports SELL SL-LIMIT. */
     public boolean supportsSellStopLossLimit(Position position) {
-        // This trailing protection is intentionally enabled for Kite only.
-        if (position == null || !isKite(position)) return false;
-        Broker broker = kiteBrokerProvider.getBroker(ExecutionRoute.KITE);
+        if (position == null) return false;
+        Broker broker = kiteBrokerProvider.getBroker(routeOf(position));
         return broker != null && broker.supportsSellStopLossLimit();
     }
 
