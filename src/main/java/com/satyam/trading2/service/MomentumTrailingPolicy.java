@@ -227,15 +227,13 @@ public final class MomentumTrailingPolicy {
      * trailing implementation is currently ready to submit a broker order.
      * A Kite MIS momentum position must never fall back to legacy fixed targets.
      */
+    /**
+     * Legacy LIMIT-target lifecycle is restored for all Kite MIS positions.
+     * Momentum strategy identity remains available to analytics/state code, but
+     * it no longer owns broker exits through SL-LIMIT orders.
+     */
     public static boolean isKiteMomentumExitOwned(Position position) {
-        if (position == null || !isManagedStrategy(position.getStrategy())
-                || position.getPositionType() != Position.PositionType.INTRADAY) {
-            return false;
-        }
-        String broker = position.getBroker() != null
-                ? position.getBroker().trim().toUpperCase(Locale.ROOT)
-                : position.getExecutionRoute() != null ? position.getExecutionRoute().name() : "KITE";
-        return "KITE".equals(broker);
+        return false;
     }
 
     public static boolean isManagedStrategy(String strategy) {
