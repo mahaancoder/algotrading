@@ -33,7 +33,7 @@ import java.util.logging.Logger;
 public class DailyTradeCapacityController {
     private static final Logger LOG = Logger.getLogger(DailyTradeCapacityController.class.getName());
     private static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
-    private static final double CAPITAL_PER_ENTRY = 50000.0;
+    private static final int DEFAULT_DAILY_TRADE_LIMIT = 20;
     private static final String DISABLED_RESERVATION = "CAPACITY_DISABLED";
 
     private final OrderServiceV2 orderService;
@@ -47,8 +47,7 @@ public class DailyTradeCapacityController {
     private String configFile;
 
     private boolean enabled = true;
-    private double dailyFunds = 0.0;
-    private double carryoverPercentage = 25.0;
+    private int dailyTradeLimit = DEFAULT_DAILY_TRADE_LIMIT;
     private LocalDate initializedDate;
     private boolean ready;
     private String readinessMessage = "Waiting for Kite order-book reconciliation";
@@ -61,13 +60,13 @@ public class DailyTradeCapacityController {
             JsonNode node = mapper.readTree(path.toFile());
             if (node != null) {
                 if (node.has("enabled")) enabled = node.get("enabled").asBoolean(true);
-                if (node.has("dailyFunds")) dailyFunds = node.get("dailyFunds").asDouble(0.0);
-                if (node.has("carryoverPercentage")) carryoverPercentage = node.get("carryoverPercentage").asDouble(25.0);
+                if (node.has("dailyTradeLimit")) dailyTradeLimit = node.get("dailyTradeLimit").asInt(DEFAULT_DAILY_TRADE_LIMIT);
+                
             }
-            validateSettings(dailyFunds, carryoverPercentage);
+            validateSettings(dailyTradeLimit);
         } catch (Exception e) {
             enabled = true;
-            dailyFunds = 0.0;
+            dailyTradeLimit = DEFAULT_DAILY_TRADE_LIMIT;
             carryoverPercentage = 25.0;
             ready = false;
             readinessMessage = "Capacity settings file is invalid; configure funds and percentage again";
@@ -134,19 +133,12 @@ public class DailyTradeCapacityController {
         return statusMap();
     }
 
-    public synchronized Map<String, Object> updateSettings(double funds, double carryover) {
-        validateSettings(funds, carryover);
-        double oldFunds = dailyFunds;
-        double oldCarryover = carryoverPercentage;
-        dailyFunds = funds;
-        carryoverPercentage = carryover;
-        try {
-            persistConfiguration();
-        } catch (RuntimeException e) {
-            dailyFunds = oldFunds;
-            carryoverPercentage = oldCarryover;
-            throw e;
-        }
+    public synchronized Map<String, Object> updateSettings(int limit) {
+        validateSettings(limit);
+        int previous = dailyTradeLimit;
+        dailyTradeLimit = limit;
+        try { persistConfiguration(); }
+        catch (RuntimeException e) { dailyTradeLimit = previous; throw e; }
         return statusMap();
     }
 
@@ -248,9 +240,7 @@ public class DailyTradeCapacityController {
         int pending = pendingOrderTokens.size() + unboundReservations.size();
         result.put("enabled", enabled);
         result.put("ready", !enabled || ready);
-        result.put("dailyFunds", dailyFunds);
-        result.put("carryoverPercentage", carryoverPercentage);
-        result.put("capitalPerEntry", CAPITAL_PER_ENTRY);
+        result.put("dailyTradeLimit", dailyTradeLimit);
         result.put("maximumDailyEntries", maximum);
         result.put("completedEntries", completed);
         result.put("pendingEntries", pending);
@@ -262,16 +252,11 @@ public class DailyTradeCapacityController {
     }
 
     private int getMaximumDailyEntries() {
-        if (dailyFunds <= 0 || carryoverPercentage <= 0) return 0;
-        double totalTradeCapital = dailyFunds * 100.0 / carryoverPercentage;
-        return (int) Math.floor(totalTradeCapital / CAPITAL_PER_ENTRY);
+        return dailyTradeLimit;
     }
 
-    private void validateSettings(double funds, double carryover) {
-        if (!Double.isFinite(funds) || funds < 0) throw new IllegalArgumentException("Daily funds must be zero or greater");
-        if (!Double.isFinite(carryover) || carryover <= 0 || carryover > 100) {
-            throw new IllegalArgumentException("Carryover percentage must be greater than 0 and at most 100");
-        }
+    private void validateSettings(int limit) {
+        if (limit < 1 || limit > 500) throw new IllegalArgumentException("Daily MIS trade limit must be between 1 and 500");
     }
 
     private void persistConfiguration() {
@@ -283,8 +268,7 @@ public class DailyTradeCapacityController {
             temp = Files.createTempFile(parent, target.getFileName().toString(), ".tmp");
             Map<String, Object> config = new LinkedHashMap<>();
             config.put("enabled", enabled);
-            config.put("dailyFunds", dailyFunds);
-            config.put("carryoverPercentage", carryoverPercentage);
+            config.put("dailyTradeLimit", dailyTradeLimit);
             mapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), config);
             try {
                 Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
