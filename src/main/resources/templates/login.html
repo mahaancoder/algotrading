@@ -15,6 +15,7 @@
         .broker-KITE{background:#00d4aa;color:#000}
         .broker-SHOONYA{background:#ff9933;color:#000}
         .broker-INDSTOCKS{background:#3b82f6;color:#fff}
+        .broker-FLATTRADE{background:#6d5ce7;color:#fff}
         .broker-name{font-size:18px;font-weight:600}
         .broker-desc{font-size:12px;color:#777;margin-top:2px}
         .broker-status{font-size:11px;padding:4px 10px;border-radius:4px;font-weight:600;text-transform:uppercase}
@@ -29,6 +30,8 @@
         .btn-shoonya:hover:not(:disabled){background:#ffaa55}
         .btn-indstocks{background:#3b82f6;color:#fff}
         .btn-indstocks:hover:not(:disabled){background:#5093f8}
+        .btn-flattrade{background:#6d5ce7;color:#fff}
+        .btn-flattrade:hover:not(:disabled){background:#8578f0}
         .btn-logout{background:#ff5555;color:#fff}
         .btn-logout:hover:not(:disabled){background:#ff3333}
         .btn-dashboard{background:#222;color:#00d4aa;border:1px solid #00d4aa;padding:10px 24px;font-size:13px;font-weight:700;border-radius:6px;cursor:pointer;text-decoration:none;display:inline-block;margin-top:20px}
@@ -85,6 +88,21 @@
     <button class="login-btn btn-shoonya" onclick="exchangeShoonyaCode()">Exchange Code</button>
 </div>
 
+<!-- FLATTRADE -->
+<div class="broker-card" id="card-FLATTRADE">
+    <div class="broker-info">
+        <div class="broker-logo broker-FLATTRADE">F</div>
+        <div>
+            <div class="broker-name">FlatTrade (Pi API)</div>
+            <div class="broker-desc">Execution broker — registered API key + browser login</div>
+        </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:12px">
+        <span class="broker-status status-not-authenticated" id="status-FLATTRADE">Not Authenticated</span>
+        <button class="login-btn btn-flattrade" id="btn-FLATTRADE" onclick="loginFlattrade()">Login</button>
+    </div>
+</div>
+
 <!-- INDSTOCKS -->
 <div class="broker-card" id="card-INDSTOCKS">
     <div class="broker-info">
@@ -107,6 +125,7 @@
     (function() {
         const params = new URLSearchParams(window.location.search);
         const shoonya = params.get('shoonya');
+        const flattrade = params.get('flattrade');
         const kite = params.get('kite');
         const code = params.get('code');
         let cleaned = false;
@@ -121,6 +140,18 @@
             cleaned = true;
         } else if (shoonya === 'disabled') {
             showMessage('Shoonya is not enabled.', 'error');
+            cleaned = true;
+        }
+
+        if (flattrade === 'success') {
+            showMessage('FlatTrade login successful! Order updates started.', 'success');
+            updateStatus('FLATTRADE', true);
+            cleaned = true;
+        } else if (flattrade === 'failed') {
+            showMessage('FlatTrade login failed: ' + (params.get('reason') || 'please try again.'), 'error');
+            cleaned = true;
+        } else if (flattrade === 'disabled') {
+            showMessage('FlatTrade is not enabled. Configure broker.flattrade.* first.', 'error');
             cleaned = true;
         }
 
@@ -179,6 +210,10 @@
         window.location.href = '/auth/shoonya';
     }
 
+    function loginFlattrade() {
+        window.location.href = '/auth/flattrade';
+    }
+
     function exchangeShoonyaCode() {
         const code = document.getElementById('shoonyaAuthCode').value.trim();
         if (!code) { showMessage('Please paste the auth code first.', 'error'); return; }
@@ -216,6 +251,7 @@
             const res = await fetch('/auth/status');
             const data = await res.json();
             if (data.kite) updateStatus('KITE', true);
+            if (data.flattrade) updateStatus('FLATTRADE', true);
             if (data.shoonya) updateStatus('SHOONYA', true);
             if (data.indstocks) updateStatus('INDSTOCKS', true);
 
