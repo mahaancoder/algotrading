@@ -90,7 +90,7 @@ public class ConvertOrSellPositionScheduler {
             // Kite momentum positions retain exclusive exit ownership even when
             // trailing prerequisites are unavailable. Never fall back to the legacy
             // EOD market/target/holding-conversion path for these positions.
-            if (com.satyam.trading2.service.MomentumTrailingPolicy.isKiteMomentumExitOwned(position)) continue;
+            // Standard LIMIT target lifecycle owns Kite MIS exits.
             intradayPositions.add(position);
         }
 

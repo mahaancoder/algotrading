@@ -242,6 +242,29 @@
     <div class="broker-pnl-grid" id="brokerFundsCards"></div>
 </div>
 
+<div class="card" id="dailyTradeCapacityPanel">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div>
+            <h3 style="margin-bottom:4px;">Daily Trade Capacity</h3>
+            <div class="small">Controls the maximum number of accepted MIS BUY entries allowed today. Partial fills and closed positions consume an entry.</div>
+        </div>
+        <button id="dailyCapacityToggleBtn" class="product-toggle-btn enabled" onclick="toggleDailyTradeCapacity()">DAILY CAPACITY: ON</button>
+    </div>
+    <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-top:14px;">
+        <label class="small">Maximum MIS trades per day
+            <input id="dailyCapacityLimitInput" type="number" min="1" max="500" step="1" value="20" style="display:block;width:180px;margin-top:5px;background:#0d0d0d;color:#ddd;border:1px solid #444;border-radius:5px;padding:9px;">
+        </label>
+        <button id="dailyCapacitySaveBtn" class="reserved-btn secondary" onclick="saveDailyTradeCapacitySettings()">Save Settings</button>
+        <span id="dailyCapacityStatus" class="small">Loading daily capacity…</span>
+    </div>
+    <div class="grid-4" style="grid-template-columns:repeat(4,1fr);margin-top:14px;">
+        <div class="kpi"><div class="label">Maximum BUY Entries</div><div class="value" id="dailyCapacityMaximum">0</div></div>
+        <div class="kpi"><div class="label">Consumed MIS Entries</div><div class="value" id="dailyCapacityCompleted">0</div></div>
+        <div class="kpi"><div class="label">Active BUY Reservations</div><div class="value" id="dailyCapacityPending">0</div></div>
+        <div class="kpi"><div class="label">Entries Remaining</div><div class="value" id="dailyCapacityRemaining">0</div></div>
+    </div>
+</div>
+
 <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
         <div>
@@ -670,6 +693,67 @@
         }
     }
     loadMomentumTrailingFeatureStatus();
+
+    let dailyTradeCapacityEnabled=true;
+    function renderDailyTradeCapacity(data){
+        dailyTradeCapacityEnabled=!!data.enabled;
+        const toggle=document.getElementById('dailyCapacityToggleBtn');
+        const status=document.getElementById('dailyCapacityStatus');
+        if(toggle){
+            toggle.textContent='DAILY CAPACITY: '+(data.enabled?'ON':'OFF');
+            toggle.className='product-toggle-btn '+(data.enabled?'enabled':'disabled');
+            toggle.setAttribute('aria-pressed',data.enabled?'true':'false');
+        }
+        const limit=document.getElementById('dailyCapacityLimitInput');
+        if(limit && document.activeElement!==limit) limit.value=Number(data.dailyTradeLimit||20);
+        document.getElementById('dailyCapacityMaximum').textContent=data.maximumDailyEntries??0;
+        document.getElementById('dailyCapacityCompleted').textContent=data.completedEntries??0;
+        document.getElementById('dailyCapacityPending').textContent=data.pendingEntries??0;
+        document.getElementById('dailyCapacityRemaining').textContent=data.remainingEntries??0;
+        if(status) status.textContent=(data.ready?'Ready':'Not ready')+' • '+(data.message||'');
+    }
+    async function loadDailyTradeCapacityStatus(){
+        try{
+            const response=await fetch('/api/trade-capacity/status');
+            const data=await response.json();
+            if(!response.ok) throw new Error(data.message||'Unable to load daily capacity');
+            renderDailyTradeCapacity(data);
+        }catch(e){
+            const status=document.getElementById('dailyCapacityStatus');
+            if(status) status.textContent='Daily capacity status unavailable: '+e.message;
+        }
+    }
+    async function saveDailyTradeCapacitySettings(){
+        const limit=document.getElementById('dailyCapacityLimitInput');
+        const btn=document.getElementById('dailyCapacitySaveBtn');
+        const status=document.getElementById('dailyCapacityStatus');
+        if(btn) btn.disabled=true;
+        try{
+            const params=new URLSearchParams({dailyTradeLimit:limit.value});
+            const response=await fetch('/api/trade-capacity/settings?'+params.toString(),{method:'POST'});
+            const data=await response.json();
+            if(!response.ok) throw new Error(data.message||'Could not save settings');
+            renderDailyTradeCapacity(data);
+            if(status) status.textContent='Settings saved. '+(data.maximumDailyEntries||0)+' MIS trades per day saved.';
+        }catch(e){if(status) status.textContent='Save failed: '+e.message;}
+        finally{if(btn) btn.disabled=false;}
+    }
+    async function toggleDailyTradeCapacity(){
+        const btn=document.getElementById('dailyCapacityToggleBtn');
+        const status=document.getElementById('dailyCapacityStatus');
+        if(btn) btn.disabled=true;
+        const enabled=!dailyTradeCapacityEnabled;
+        if(status) status.textContent=enabled?'Rebuilding today’s MIS BUY count from Kite…':'Disabling daily capacity check…';
+        try{
+            const response=await fetch('/api/trade-capacity/enabled?enabled='+enabled,{method:'POST'});
+            const data=await response.json();
+            if(!response.ok) throw new Error(data.message||'Could not change capacity setting');
+            renderDailyTradeCapacity(data);
+        }catch(e){if(status) status.textContent='Capacity toggle failed: '+e.message;loadDailyTradeCapacityStatus();}
+        finally{if(btn) btn.disabled=false;}
+    }
+    loadDailyTradeCapacityStatus();
+    setInterval(loadDailyTradeCapacityStatus,5000);
 
     async function forceRefreshPositions(){
         const btn=document.getElementById("refreshPositionsBtn");

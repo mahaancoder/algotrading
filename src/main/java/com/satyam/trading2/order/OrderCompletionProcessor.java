@@ -45,6 +45,7 @@ public class OrderCompletionProcessor {
     private final HoldingMetadataRepository holdingMetadataRepository;
     private final BrokerOrderRouter brokerOrderRouter;
     private final com.satyam.trading2.service.MomentumTrailingStateRepository momentumTrailingStateRepository;
+    private final com.satyam.trading2.service.DailyTradeCapacityController dailyTradeCapacityController;
 
 
     // Async executor for non-blocking broadcasts
@@ -152,6 +153,9 @@ public class OrderCompletionProcessor {
                 System.out.println("⚠️ [OrderCompletionProcessor] Order not completed, exiting onBuyCompleted: " + orderId);
                 return;
             }
+
+            // Count only broker-confirmed fully executed MIS BUY orders.
+            dailyTradeCapacityController.onBuyCompleted(pendingOrder);
 
             // Persist daily blacklist only after a fully broker-confirmed BUY completion.
             try {
@@ -370,7 +374,7 @@ public class OrderCompletionProcessor {
 
             } else {
                 // ===== INTRADAY / MIS: Single target sell order (existing logic) =====
-                double target = com.satyam.trading2.helpers.TargetMultiplierHelper.calculateTargetPrice(newAvg, false);
+                double target = newAvg * 1.01; // Standard MIS LIMIT target: 1% above blended execution price.
                 String timeWindow = com.satyam.trading2.helpers.TargetMultiplierHelper.getCurrentTimeWindow();
 //                System.out.println("🎯 [OrderCompletionProcessor] Target for " + pendingOrder.getSymbol()
 //                        + " route=" + routeOf(position) + " - Window: " + timeWindow + ", Target: ₹" + String.format("%.2f", target));

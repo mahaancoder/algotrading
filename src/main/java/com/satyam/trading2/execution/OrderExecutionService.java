@@ -66,6 +66,7 @@ public class OrderExecutionService {
     private final KillSwitchService killSwitchService;
     private final ProductToggleService productToggleService;
     private final com.satyam.trading2.order.BrokerOrderRouter brokerOrderRouter;
+    private final com.satyam.trading2.service.DailyTradeCapacityController dailyTradeCapacityController;
 
 
     public Map<String, Object> getSymbolStrategyLocks() {
@@ -248,6 +249,23 @@ public class OrderExecutionService {
             return null;
         }
 
+        // ===== DAILY MIS BUY CAPACITY =====
+        // Reserve only after all local risk/capital gates pass, immediately before
+        // broker submission. CNC/holding accumulation is outside this MIS budget.
+        com.satyam.trading2.service.DailyTradeCapacityController.Reservation capacityReservation = null;
+        if (!isHolding) {
+            capacityReservation = dailyTradeCapacityController.reserveMisBuyEntry();
+            if (!capacityReservation.isAllowed()) {
+                riskManager.releaseCapital(strategy, actualCapital, brokerName);
+                riskManager.releaseCapitalForSymbol(symbol, actualCapital);
+                signalAnalyticsService.recordSignal(signal, false,
+                        "Daily MIS BUY capacity exhausted or Kite order-book reconciliation unavailable", actualCapital);
+                return null;
+            }
+        }
+
+        com.satyam.trading2.service.DailyTradeCapacityController.Reservation finalCapacityReservation = capacityReservation;
+        boolean brokerSubmissionAttempted = false;
         long preflightEndEpochMs = System.currentTimeMillis();
         log.info("[BUY-EXEC-OBS] PREFLIGHT_PASSED executionId={} symbol={} preflightDurationMs={} capital={} product={} broker=KITE",
                 executionId, symbol, preflightEndEpochMs - preflightStartEpochMs, actualCapital,
@@ -269,6 +287,7 @@ public class OrderExecutionService {
                     .build();
 
             // ===== STEP 5: PLACE ORDER VIA BROKER =====
+            brokerSubmissionAttempted = true;
             long brokerCallStartEpochMs = System.currentTimeMillis();
             log.info("[BUY-EXEC-OBS] BROKER_REQUEST_STARTED executionId={} symbol={} broker={} side=BUY product={} qty={} price={} elapsedSinceExecutionMs={} thread={}",
                     executionId, symbol, brokerName, isHolding ? "CNC" : "MIS", qty, entry,
@@ -284,6 +303,9 @@ public class OrderExecutionService {
             if (response == null || !response.isAccepted() || response.getBrokerOrderId() == null) {
                 riskManager.releaseCapital(strategy, actualCapital, brokerName);
                 riskManager.releaseCapitalForSymbol(symbol, actualCapital);
+                if (finalCapacityReservation != null && response != null && !response.isAccepted()) {
+                    dailyTradeCapacityController.releaseReservation(finalCapacityReservation.getToken());
+                }
                 String reason = response != null ? response.getRejectionReason() : "Broker returned null response";
                 // Record every Kite broker rejection so failed submissions remain visible.
                 log.warn("[BUY-EXEC-OBS] BROKER_ORDER_REJECTED executionId={} strategy={} symbol={} broker={} reason={} totalSinceExecutionMs={}",
@@ -294,6 +316,7 @@ public class OrderExecutionService {
             }
 
             String brokerOrderId = response.getBrokerOrderId();
+            if (finalCapacityReservation != null) dailyTradeCapacityController.bindAcceptedOrder(finalCapacityReservation.getToken(), brokerOrderId);
 
             // ===== STEP 6: CREATE PENDING ORDER (broker-aware) =====
             // positionStrategy carries the #MIS suffix in MIS-only mode so the fill
@@ -335,6 +358,9 @@ public class OrderExecutionService {
             return brokerOrderId;
 
         } catch (Exception e) {
+            if (!brokerSubmissionAttempted && finalCapacityReservation != null) {
+                dailyTradeCapacityController.releaseReservation(finalCapacityReservation.getToken());
+            }
             log.error("[BUY-EXEC-OBS] EXECUTION_EXCEPTION executionId={} symbol={} broker={} totalSinceExecutionMs={} message={}",
                     executionId, symbol, brokerName, System.currentTimeMillis() - executionStartEpochMs,
                     e.getMessage(), e);

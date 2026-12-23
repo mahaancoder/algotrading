@@ -206,6 +206,9 @@ public class MomentumTrailingExitService {
 
     @Scheduled(fixedDelayString = "${momentum.trailing.poll-ms:1000}")
     public void manageMomentumPositions() {
+        // Standard 1% LIMIT targets are active again. This manager must not
+        // retire those targets or submit broker-native SL-LIMIT exits.
+        if (!isMomentumTrailingExitManagerEnabled()) return;
         if (!enabled) {
             // Exit ownership must not depend on the trailing feature switch.
             // Retire legacy targets through broker-confirmed cancellation/fill
@@ -279,7 +282,15 @@ public class MomentumTrailingExitService {
      * ahead of periodic reconciliation. A dirty bit ensures a trigger arriving
      * while that position is already being managed gets another pass immediately.
      */
+    @Value("${momentum.trailing.exit-manager-enabled:false}")
+    private boolean momentumTrailingExitManagerEnabled;
+
+    private boolean isMomentumTrailingExitManagerEnabled() {
+        return momentumTrailingExitManagerEnabled;
+    }
+
     private void enqueuePositionManagement(Position position, boolean urgent) {
+        if (!isMomentumTrailingExitManagerEnabled()) return;
         if (position == null || position.compositeKey() == null) return;
         ThreadPoolExecutor executor = trailingManagementExecutor;
         if (executor == null || executor.isShutdown()) return;
