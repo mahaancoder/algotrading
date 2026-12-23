@@ -1,6 +1,9 @@
 package com.satyam.trading2.controller;
 
 import com.satyam.trading2.broker.IndstocksBroker;
+import com.satyam.trading2.broker.FlattradeBroker;
+import com.satyam.trading2.broker.auth.FlattradeOAuthService;
+import com.satyam.trading2.config.FlattradeConfig;
 import com.satyam.trading2.broker.ShoonyaBroker;
 import com.satyam.trading2.broker.auth.IndstocksInstrumentsService;
 import com.satyam.trading2.broker.auth.IndstocksTokenService;
@@ -37,6 +40,12 @@ public class AuthController {
     // Conditional beans — only present when broker.*.enabled=true
     @Autowired
     private Optional<ShoonyaOAuthService> shoonyaOAuthService;
+    @Autowired
+    private Optional<FlattradeOAuthService> flattradeOAuthService;
+    @Autowired
+    private Optional<FlattradeBroker> flattradeBroker;
+    @Autowired
+    private Optional<FlattradeConfig> flattradeConfig;
     @Autowired
     private Optional<IndstocksTokenService> indstocksTokenService;
     @Autowired
@@ -176,6 +185,48 @@ public class AuthController {
     }
 
     // ─────────────────────────────────────────────────────────────────────
+    // FLATTRADE — browser authorization + one-time request_code exchange
+    // ─────────────────────────────────────────────────────────────────────
+
+    @GetMapping("/auth/flattrade")
+    public String flattradeLogin() {
+        if (flattradeOAuthService.isEmpty()) return "redirect:/auth/login?flattrade=disabled";
+        return "redirect:" + flattradeOAuthService.get().getAuthorizeUrl();
+    }
+
+    @GetMapping("/auth/flattrade/callback")
+    public String flattradeCallback(
+            @RequestParam(value = "request_code", required = false) String requestCode) {
+        if (flattradeOAuthService.isEmpty()) return "redirect:/auth/login?flattrade=disabled";
+        boolean success = flattradeOAuthService.get().exchangeRequestCode(requestCode);
+        if (success) {
+            flattradeBroker.ifPresent(b -> {
+                try {
+                    b.startOrderUpdates();
+                    log.info("[AuthController] FlatTrade order updates started");
+                } catch (Exception e) {
+                    log.error("[AuthController] Failed to start FlatTrade order updates: {}", e.getMessage(), e);
+                }
+            });
+            return "redirect:/auth/login?flattrade=success";
+        }
+        String reason = flattradeOAuthService.get().getLastError();
+        String encoded = java.net.URLEncoder.encode(
+                reason != null ? reason : "Token exchange failed", java.nio.charset.StandardCharsets.UTF_8);
+        return "redirect:/auth/login?flattrade=failed&reason=" + encoded;
+    }
+
+    @PostMapping("/auth/flattrade/logout")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> flattradeLogout() {
+        flattradeBroker.ifPresent(FlattradeBroker::stopOrderUpdates);
+        flattradeConfig.ifPresent(c -> c.setAccessToken(null));
+        Map<String, Object> response = new HashMap<>();
+        response.put("success", true);
+        return ResponseEntity.ok(response);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
     // INDSTOCKS — TOTP auto-login (no redirect needed)
     // ─────────────────────────────────────────────────────────────────────
 
@@ -239,6 +290,8 @@ public class AuthController {
         Map<String, Object> status = new HashMap<>();
         status.put("kite", kiteConfig.isAuthenticated());
         status.put("shoonya", shoonyaConfig.map(ShoonyaConfig::isAuthenticated).orElse(false));
+        status.put("flattrade", flattradeConfig.map(FlattradeConfig::isAuthenticated).orElse(false));
+        status.put("flattradeEnabled", flattradeConfig.isPresent());
         status.put("shoonyaEnabled", shoonyaConfig.isPresent());
         status.put("indstocks", indstocksConfig.map(IndstocksConfig::isAuthenticated).orElse(false));
         status.put("indstocksEnabled", indstocksConfig.isPresent());
