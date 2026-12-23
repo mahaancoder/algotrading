@@ -391,6 +391,8 @@ public class FlattradeBroker extends AbstractRestBroker {
                 String side = textOr(row, "trantype", "");
                 String product = textOr(row, "prd", "");
                 String status = textOr(row, "status", "");
+                if ("REJECT".equalsIgnoreCase(status)) status = "REJECTED";
+                if ("CANCELED".equalsIgnoreCase(status)) status = "CANCELLED";
                 String timestamp = textOr(row, "ordenttm",
                         textOr(row, "norentm", textOr(row, "exch_tm", null)));
                 Integer filled = null;
@@ -870,8 +872,10 @@ public class FlattradeBroker extends AbstractRestBroker {
             case "COMPLETE":
             case "FILLED":
                 return BrokerOrderStatus.COMPLETE;
+            case "REJECT":
             case "REJECTED":
                 return BrokerOrderStatus.REJECTED;
+            case "CANCELED":
             case "CANCELLED":
                 return BrokerOrderStatus.CANCELLED;
             case "PARTIALLY_FILLED":
