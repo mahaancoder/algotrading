@@ -85,8 +85,29 @@ public class FlattradeBroker extends AbstractRestBroker {
     // placeOrder — POST /PlaceOrder
     // ─────────────────────────────────────────────────────────────────────
 
+    private String unsupportedOrderReason(OrderRequest request) {
+        if (request == null || request.getOrderType() == null) return "Order request/type is required";
+        if (request.getOrderType() == OrderType.MARKET
+                || request.getOrderType() == OrderType.STOP_LOSS_MARKET) {
+            return "FlatTrade Pi API supports LIMIT and STOP-LOSS LIMIT only; MARKET and SL-MARKET are not supported";
+        }
+        if (request.getOrderType() != OrderType.LIMIT && request.getOrderType() != OrderType.STOP_LOSS) {
+            return "Unsupported FlatTrade order type: " + request.getOrderType();
+        }
+        if (request.getOrderType() == OrderType.STOP_LOSS
+                && (request.getTriggerPrice() == null || request.getTriggerPrice() <= 0)) {
+            return "STOP-LOSS LIMIT requires a positive trigger price";
+        }
+        return null;
+    }
+
     @Override
     public BrokerOrderResponse placeOrder(OrderRequest request) {
+        String unsupported = unsupportedOrderReason(request);
+        if (unsupported != null) {
+            return BrokerOrderResponse.builder().brokerName(getBrokerName())
+                    .accepted(false).rejectionReason(unsupported).build();
+        }
         if (request != null && request.getTransactionType() == TransactionType.SELL
                 && !SellOrderAuthorizationContext.isAuthorized()) {
             log.error("[FlattradeBroker] Refusing direct SELL submission outside BrokerOrderRouter; "
@@ -223,6 +244,11 @@ public class FlattradeBroker extends AbstractRestBroker {
 
     @Override
     public void modifyOrder(String brokerOrderId, OrderRequest request) {
+        String unsupported = unsupportedOrderReason(request);
+        if (unsupported != null) {
+            log.warn("[FlattradeBroker] Refusing unsupported modify: {}", unsupported);
+            return;
+        }
         if (!flattradeConfig.isAuthenticated()) {
             log.warn("[FlattradeBroker] modifyOrder skipped — not authenticated. orderId={}", brokerOrderId);
             return;
