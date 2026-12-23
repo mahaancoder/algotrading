@@ -367,9 +367,9 @@ public class DashboardController {
     @PostMapping("/api/trade-capacity/settings")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> updateDailyTradeCapacitySettings(
-            @RequestParam double dailyFunds, @RequestParam double carryoverPercentage) {
+            @RequestParam int dailyTradeLimit) {
         try {
-            return ResponseEntity.ok(dailyTradeCapacityController.updateSettings(dailyFunds, carryoverPercentage));
+            return ResponseEntity.ok(dailyTradeCapacityController.updateSettings(dailyTradeLimit));
         } catch (IllegalArgumentException e) {
             Map<String, Object> error = new HashMap<>();
             error.put("success", false);
