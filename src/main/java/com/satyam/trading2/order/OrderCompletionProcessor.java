@@ -475,7 +475,7 @@ public class OrderCompletionProcessor {
     public void onSellCompleted(PendingOrder pendingOrder) throws IOException {
         try {
             String sellOrderId = pendingOrder.getOrderId();
-            if (!isKitePendingOrder(pendingOrder)) {
+            if (!isSupportedPendingOrder(pendingOrder)) {
                 System.err.println("🛑 Refusing to apply SELL completion with non-Kite/unknown broker metadata: "
                         + pendingOrder.getBroker() + " route=" + pendingOrder.getExecutionRoute());
                 return;
