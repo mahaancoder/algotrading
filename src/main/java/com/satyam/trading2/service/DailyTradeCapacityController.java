@@ -13,6 +13,8 @@ import com.satyam.trading2.service.OrderServiceV2;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.PostConstruct;
@@ -41,7 +43,9 @@ public class DailyTradeCapacityController {
     private static final String DISABLED_RESERVATION = "CAPACITY_DISABLED";
 
     private final OrderServiceV2 orderService;
-    private final KiteBrokerProvider brokerProvider;
+    @Autowired
+    @Lazy
+    private KiteBrokerProvider brokerProvider;
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final Set<String> completedOrderIds = new HashSet<>();
