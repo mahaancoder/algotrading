@@ -66,11 +66,9 @@ public class OrderCompletionProcessor {
     }
 
     // ─────────────────────────────────────────────────────────────────────
-    // Broker-aware sell/target placement.
-    //
-    // Execution and target/exit SELLs are Kite-only. Legacy non-Kite position
-    // metadata is not rerouted; the Kite provider returns no adapter for it,
-    // preserving fail-closed behavior.
+    // Broker-aware sell/target placement. BUY and SELL fills are applied only
+    // for broker routes with a registered adapter; broker identity is retained
+    // through position lookup, pending-order persistence and subsequent exits.
     // ─────────────────────────────────────────────────────────────────────
 
     private com.satyam.trading2.broker.ExecutionRoute routeOf(Position position) {
