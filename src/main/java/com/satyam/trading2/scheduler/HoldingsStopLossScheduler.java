@@ -25,7 +25,7 @@ import java.util.List;
  * Holdings-only protective exit manager.
  *
  * Once LTP is more than 0.5% above the blended buy price, submits a broker-native
- * SELL SL-LIMIT with a trigger 0.35% above the buy price and a limit one tick
+ * SELL SL-LIMIT with a trigger 0.35% below the activation-time LTP and a limit one tick
  * below that trigger. MIS positions continue to use their ordinary LIMIT exits.
  */
 @Slf4j
@@ -34,7 +34,7 @@ import java.util.List;
 public class HoldingsStopLossScheduler {
     private static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
     private static final double ACTIVATION_GAIN = 0.005;
-    private static final double STOP_GAIN = 0.0035;
+    private static final double STOP_DISTANCE = 0.0035;
 
     private final PositionManager positionManager;
     private final BrokerOrderRouter brokerOrderRouter;
@@ -100,7 +100,7 @@ public class HoldingsStopLossScheduler {
                 return;
             }
             double tick = instrument.getTickSize();
-            double trigger = ceilToTick(buyPrice * (1.0 + STOP_GAIN), tick);
+            double trigger = floorToTick(ltp * (1.0 - STOP_DISTANCE), tick);
             double limit = roundToTick(trigger - tick, tick);
             if (trigger <= limit || limit <= 0 || trigger >= ltp) {
                 log.warn("[HoldingsSL] Invalid/stale SL prices for {} ltp={} trigger={} limit={}",
@@ -125,8 +125,8 @@ public class HoldingsStopLossScheduler {
         }
     }
 
-    private static double ceilToTick(double price, double tick) {
-        return BigDecimal.valueOf(price).divide(BigDecimal.valueOf(tick), 0, RoundingMode.CEILING)
+    private static double floorToTick(double price, double tick) {
+        return BigDecimal.valueOf(price).divide(BigDecimal.valueOf(tick), 0, RoundingMode.FLOOR)
                 .multiply(BigDecimal.valueOf(tick)).setScale(2, RoundingMode.HALF_UP).doubleValue();
     }
 
