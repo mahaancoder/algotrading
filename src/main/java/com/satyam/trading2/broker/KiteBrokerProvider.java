@@ -1,26 +1,41 @@
 package com.satyam.trading2.broker;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-/**
- * Single-broker access point for Kite execution.
- *
- * BUY execution is Kite-only. Non-Kite legacy route metadata deliberately
- * resolves to null so SELL authorization and order recovery fail closed
- * instead of silently submitting an order through a different broker.
- */
+import java.util.Locale;
+import org.springframework.beans.factory.ObjectProvider;
+
+/** Resolves an explicitly configured broker route; never silently falls back. */
 @Service
 @RequiredArgsConstructor
 public class KiteBrokerProvider {
 
     private final KiteBroker kiteBroker;
+    private final ObjectProvider<FlattradeBroker> flattradeBroker;
+
+    @Value("${broker.execution.default-route:KITE}")
+    private String defaultRoute;
+
+    public ExecutionRoute getDefaultRoute() {
+        try {
+            return ExecutionRoute.valueOf(defaultRoute.trim().toUpperCase(Locale.ROOT));
+        } catch (Exception e) {
+            throw new IllegalStateException("Unknown broker.execution.default-route: " + defaultRoute, e);
+        }
+    }
 
     public Broker getBroker() {
-        return kiteBroker;
+        return getBroker(getDefaultRoute());
     }
 
     public Broker getBroker(ExecutionRoute route) {
-        return route == ExecutionRoute.KITE ? kiteBroker : null;
+        if (route == null) return null;
+        switch (route) {
+            case KITE: return kiteBroker;
+            case FLATTRADE: return flattradeBroker.getIfAvailable();
+            default: return null;
+        }
     }
 }

@@ -66,11 +66,9 @@ public class OrderCompletionProcessor {
     }
 
     // ─────────────────────────────────────────────────────────────────────
-    // Broker-aware sell/target placement.
-    //
-    // Execution and target/exit SELLs are Kite-only. Legacy non-Kite position
-    // metadata is not rerouted; the Kite provider returns no adapter for it,
-    // preserving fail-closed behavior.
+    // Broker-aware sell/target placement. BUY and SELL fills are applied only
+    // for broker routes with a registered adapter; broker identity is retained
+    // through position lookup, pending-order persistence and subsequent exits.
     // ─────────────────────────────────────────────────────────────────────
 
     private com.satyam.trading2.broker.ExecutionRoute routeOf(Position position) {
@@ -127,21 +125,30 @@ public class OrderCompletionProcessor {
                 qty, price, isHolding, broker, route, null);
     }
 
-    private boolean isKitePendingOrder(PendingOrder pendingOrder) {
+    private boolean isSupportedPendingOrder(PendingOrder pendingOrder) {
         if (pendingOrder == null) return false;
-        if (pendingOrder.getExecutionRoute() != null
-                && pendingOrder.getExecutionRoute() != com.satyam.trading2.broker.ExecutionRoute.KITE) {
-            return false;
-        }
+        com.satyam.trading2.broker.ExecutionRoute route = pendingOrder.getExecutionRoute();
         String broker = pendingOrder.getBroker();
-        return broker == null || broker.trim().isEmpty() || "KITE".equalsIgnoreCase(broker);
+        if (route == null && (broker == null || broker.trim().isEmpty())) {
+            route = com.satyam.trading2.broker.ExecutionRoute.KITE; // legacy rows
+        }
+        if (route == null && broker != null) {
+            try {
+                route = com.satyam.trading2.broker.ExecutionRoute.valueOf(broker.trim().toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                return false;
+            }
+        }
+        if (route == null) return false;
+        return route == com.satyam.trading2.broker.ExecutionRoute.KITE
+                || route == com.satyam.trading2.broker.ExecutionRoute.FLATTRADE;
     }
 
     public void onBuyCompleted(PendingOrder pendingOrder) throws IOException {
         try {
             String orderId = pendingOrder.getOrderId();
-            if (!isKitePendingOrder(pendingOrder)) {
-                System.err.println("🛑 Refusing to apply BUY completion with non-Kite/unknown broker metadata: "
+            if (!isSupportedPendingOrder(pendingOrder)) {
+                System.err.println("🛑 Refusing to apply BUY completion with unsupported/unknown broker metadata: "
                         + pendingOrder.getBroker() + " route=" + pendingOrder.getExecutionRoute());
                 return;
             }
@@ -408,7 +415,7 @@ public class OrderCompletionProcessor {
     public void onSellCompleted(PendingOrder pendingOrder) throws IOException {
         try {
             String sellOrderId = pendingOrder.getOrderId();
-            if (!isKitePendingOrder(pendingOrder)) {
+            if (!isSupportedPendingOrder(pendingOrder)) {
                 System.err.println("🛑 Refusing to apply SELL completion with non-Kite/unknown broker metadata: "
                         + pendingOrder.getBroker() + " route=" + pendingOrder.getExecutionRoute());
                 return;

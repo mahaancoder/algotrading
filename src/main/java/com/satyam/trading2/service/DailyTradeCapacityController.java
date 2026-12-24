@@ -5,10 +5,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.satyam.trading2.datamodel.Order;
 import com.satyam.trading2.datamodel.PendingOrder;
 import com.satyam.trading2.datamodel.Position;
+import com.satyam.trading2.broker.Broker;
+import com.satyam.trading2.broker.ExecutionRoute;
+import com.satyam.trading2.broker.KiteBrokerProvider;
+import com.satyam.trading2.broker.model.BrokerOrderSnapshot;
 import com.satyam.trading2.service.OrderServiceV2;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.PostConstruct;
@@ -37,6 +43,9 @@ public class DailyTradeCapacityController {
     private static final String DISABLED_RESERVATION = "CAPACITY_DISABLED";
 
     private final OrderServiceV2 orderService;
+    @Autowired
+    @Lazy
+    private KiteBrokerProvider brokerProvider;
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final Set<String> completedOrderIds = new HashSet<>();
@@ -104,10 +113,15 @@ public class DailyTradeCapacityController {
     }
 
     public synchronized void bindAcceptedOrder(String token, String brokerOrderId) {
+        bindAcceptedOrder(token, "KITE", brokerOrderId);
+    }
+
+    public synchronized void bindAcceptedOrder(String token, String broker, String brokerOrderId) {
         if (token == null || DISABLED_RESERVATION.equals(token)) return;
         if (brokerOrderId == null || brokerOrderId.trim().isEmpty()) return;
         unboundReservations.remove(token);
-        if (!completedOrderIds.contains(brokerOrderId)) pendingOrderTokens.put(brokerOrderId, token);
+        String key = (broker == null ? "KITE" : broker.toUpperCase(Locale.ROOT)) + "::" + brokerOrderId;
+        if (!completedOrderIds.contains(key)) pendingOrderTokens.put(key, token);
     }
 
     /** Called only for a broker-confirmed fully completed MIS BUY. */
@@ -116,18 +130,24 @@ public class DailyTradeCapacityController {
                 || pendingOrder.getOrderId() == null
                 || !pendingOrder.isCompleted()
                 || pendingOrder.getFilledQty() != pendingOrder.getRequestQty()) return;
-        pendingOrderTokens.remove(pendingOrder.getOrderId());
-        completedOrderIds.add(pendingOrder.getOrderId());
+        String broker = pendingOrder.getBroker() != null ? pendingOrder.getBroker()
+                : pendingOrder.getExecutionRoute() != null ? pendingOrder.getExecutionRoute().name() : "KITE";
+        String key = broker.toUpperCase(Locale.ROOT) + "::" + pendingOrder.getOrderId();
+        pendingOrderTokens.remove(key);
+        completedOrderIds.add(key);
     }
 
     /** Release a temporary slot only after a broker-confirmed terminal BUY state. */
     public synchronized void onBuyTerminal(PendingOrder pendingOrder) {
         if (pendingOrder == null || pendingOrder.getOrderId() == null
                 || pendingOrder.getPositionType() != Position.PositionType.INTRADAY) return;
-        pendingOrderTokens.remove(pendingOrder.getOrderId());
+        String broker = pendingOrder.getBroker() != null ? pendingOrder.getBroker()
+                : pendingOrder.getExecutionRoute() != null ? pendingOrder.getExecutionRoute().name() : "KITE";
+        String key = broker.toUpperCase(Locale.ROOT) + "::" + pendingOrder.getOrderId();
+        pendingOrderTokens.remove(key);
         // A terminal partial fill still consumed one MIS entry; only zero-fill
         // cancellation/rejection returns the slot.
-        if (pendingOrder.getFilledQty() > 0) completedOrderIds.add(pendingOrder.getOrderId());
+        if (pendingOrder.getFilledQty() > 0) completedOrderIds.add(key);
     }
 
     public synchronized Map<String, Object> getStatus() {
@@ -174,44 +194,65 @@ public class DailyTradeCapacityController {
 
     private boolean reconcileFromBroker() {
         LocalDate today = LocalDate.now(ZONE);
-        List<Order> snapshot = orderService.fetchOrdersSnapshot();
-        if (snapshot == null) {
+        List<DailyOrder> snapshot = new ArrayList<>();
+
+        // Always include Kite MIS orders; FlatTrade is added when its adapter is enabled.
+        List<Order> kiteSnapshot = orderService.fetchOrdersSnapshot();
+        if (kiteSnapshot == null) {
             ready = false;
             readinessMessage = "Kite order book unavailable; daily BUY capacity is fail-closed";
             return false;
         }
+        for (Order order : kiteSnapshot) {
+            if (order == null) continue;
+            snapshot.add(new DailyOrder(order.getOrderId(), order.getTransactionType(), order.getProduct(),
+                    order.getStatus(), order.getOrderTimestamp(), order.getFilledQuantity(), "KITE"));
+        }
+
+        Broker flattrade = brokerProvider.getBroker(ExecutionRoute.FLATTRADE);
+        if (flattrade != null) {
+            List<BrokerOrderSnapshot> flatSnapshot = flattrade.getOrderBookSnapshot();
+            if (flatSnapshot == null) {
+                ready = false;
+                readinessMessage = "FlatTrade order book unavailable; daily BUY capacity is fail-closed";
+                return false;
+            }
+            for (BrokerOrderSnapshot order : flatSnapshot) {
+                if (order == null) continue;
+                snapshot.add(new DailyOrder(order.getOrderId(), order.getTransactionType(), order.getProduct(),
+                        order.getStatus(), order.getOrderTimestamp(), order.getFilledQuantity(), "FLATTRADE"));
+            }
+        }
+
         Set<String> completed = new HashSet<>();
         Map<String, String> pending = new HashMap<>();
-        for (Order order : snapshot) {
-            if (order == null || !"BUY".equalsIgnoreCase(order.getTransactionType())
-                    || !"MIS".equalsIgnoreCase(order.getProduct())) continue;
-            LocalDate orderDate = parseOrderDate(order.getOrderTimestamp());
+        for (DailyOrder order : snapshot) {
+            if (!"BUY".equalsIgnoreCase(order.side) || !"MIS".equalsIgnoreCase(order.product)) continue;
+            LocalDate orderDate = parseOrderDate(order.timestamp);
             if (orderDate == null) {
                 ready = false;
-                readinessMessage = "Cannot determine date for a Kite MIS BUY order; daily capacity is fail-closed";
+                readinessMessage = "Cannot determine date for a broker MIS BUY order; daily capacity is fail-closed";
                 return false;
             }
             if (!today.equals(orderDate)) continue;
-            String id = order.getOrderId();
-            if (id == null || id.trim().isEmpty()) {
+            if (order.id == null || order.id.trim().isEmpty()) {
                 ready = false;
-                readinessMessage = "Kite order book contains a MIS BUY without an order ID; daily capacity is fail-closed";
+                readinessMessage = "Broker order book contains a MIS BUY without an order ID; daily capacity is fail-closed";
                 return false;
             }
-            String status = order.getStatus() == null ? "" : order.getStatus().trim().toUpperCase(Locale.ROOT);
-            Integer filled = order.getFilledQuantity();
+            String status = order.status == null ? "" : order.status.trim().toUpperCase(Locale.ROOT);
+            Integer filled = order.filled;
+            String key = order.broker + "::" + order.id;
             if ("COMPLETE".equals(status) || (("CANCELLED".equals(status) || "REJECTED".equals(status))
                     && filled != null && filled > 0)) {
                 if (filled == null || filled <= 0) {
                     ready = false;
-                    readinessMessage = "A terminal Kite MIS BUY has an unverified fill quantity; daily capacity is fail-closed";
+                    readinessMessage = "A terminal broker MIS BUY has an unverified fill quantity; daily capacity is fail-closed";
                     return false;
                 }
-                completed.add(id);
+                completed.add(key);
             } else if (!"CANCELLED".equals(status) && !"REJECTED".equals(status)) {
-                // OPEN / partial / trigger-pending / unknown non-terminal states
-                // reserve a slot but are not counted as executed entries.
-                pending.put(id, "BROKER_RECONCILED");
+                pending.put(key, "BROKER_RECONCILED");
             }
         }
         completedOrderIds.clear();
@@ -221,19 +262,50 @@ public class DailyTradeCapacityController {
         unboundReservations.clear();
         initializedDate = today;
         ready = true;
-        readinessMessage = "Reconciled with Kite order book";
+        readinessMessage = "Reconciled with Kite and enabled FlatTrade order books";
         LOG.info("[DailyCapacity] Reconciled today: completed=" + completedOrderIds.size()
                 + " pending=" + pendingOrderTokens.size() + " max=" + getMaximumDailyEntries());
         return true;
     }
 
-    private LocalDate parseOrderDate(String value) {
-        if (value == null || value.trim().length() < 10) return null;
-        try {
-            return LocalDate.parse(value.trim().substring(0, 10));
-        } catch (Exception ignored) {
-            return null;
+    private static final class DailyOrder {
+        private final String id;
+        private final String side;
+        private final String product;
+        private final String status;
+        private final String timestamp;
+        private final Integer filled;
+        private final String broker;
+
+        private DailyOrder(String id, String side, String product, String status,
+                           String timestamp, Integer filled) {
+            this(id, side, product, status, timestamp, filled, "KITE");
         }
+
+        private DailyOrder(String id, String side, String product, String status,
+                           String timestamp, Integer filled, String broker) {
+            this.id = id; this.side = side; this.product = product; this.status = status;
+            this.timestamp = timestamp; this.filled = filled; this.broker = broker;
+        }
+    }
+
+    private LocalDate parseOrderDate(String value) {
+        if (value == null || value.trim().isEmpty()) return null;
+        String text = value.trim();
+        try { return LocalDate.parse(text.substring(0, 10)); } catch (Exception ignored) { }
+        try {
+            java.time.format.DateTimeFormatter fmt = java.time.format.DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss");
+            return java.time.LocalDateTime.parse(text, fmt).toLocalDate();
+        } catch (Exception ignored) { }
+        try {
+            java.time.format.DateTimeFormatter fmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss dd-MM-yyyy");
+            return java.time.LocalDateTime.parse(text, fmt).toLocalDate();
+        } catch (Exception ignored) { }
+        if (text.length() >= 10) {
+            try { return LocalDate.parse(text.substring(text.length() - 10), java.time.format.DateTimeFormatter.ofPattern("dd-MM-yyyy")); }
+            catch (Exception ignored) { }
+        }
+        return null;
     }
 
     private Map<String, Object> statusMap() {

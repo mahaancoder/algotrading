@@ -2,6 +2,7 @@ package com.satyam.trading2.broker;
 
 import com.satyam.trading2.service.ReconciliationService;
 import lombok.RequiredArgsConstructor;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -22,6 +23,7 @@ import java.time.ZoneId;
 public class BrokerReconciliationService {
 
     private final ReconciliationService reconciliationService; // Kite legacy
+    private final Optional<FlattradeBroker> flattradeBroker;
 
     /**
      * Reconcile Kite MIS positions and CNC holdings. Runs every 15 minutes during trading hours.
@@ -39,7 +41,13 @@ public class BrokerReconciliationService {
         } catch (Exception e) {
             log.error("❌ [BrokerReconciliationService] Kite inventory reconciliation failed: {}", e.getMessage(), e);
         }
-        log.info("✅ [BrokerReconciliationService] Kite inventory reconciliation cycle complete");
+        flattradeBroker.ifPresent(broker -> {
+            try { broker.reconcileOrders(); }
+            catch (Exception e) {
+                log.error("[BrokerReconciliationService] FlatTrade reconciliation failed: {}", e.getMessage(), e);
+            }
+        });
+        log.info("✅ [BrokerReconciliationService] Broker inventory reconciliation cycle complete");
     }
 
     /**
@@ -47,11 +55,16 @@ public class BrokerReconciliationService {
      * Other broker routes are deliberately ignored.
      */
     public void reconcile(ExecutionRoute route) {
-        if (route != ExecutionRoute.KITE) {
-            log.info("[BrokerReconciliationService] Ignoring non-Kite reconciliation request for {}", route);
+        if (route == ExecutionRoute.KITE) {
+            reconciliationService.reconcile();
             return;
         }
-        reconciliationService.reconcile();
+        if (route == ExecutionRoute.FLATTRADE) {
+            flattradeBroker.orElseThrow(() -> new IllegalStateException("FlatTrade broker is not enabled"))
+                    .reconcileOrders();
+            return;
+        }
+        log.info("[BrokerReconciliationService] No active reconciliation adapter for {}", route);
     }
 
     /** Manual trigger for a specific broker (dashboard / admin). */
