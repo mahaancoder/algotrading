@@ -62,7 +62,7 @@ public class PendingOrderRecoveryService {
         // still runs once regardless of time, so overnight terminal events recover.
         LocalTime now = LocalTime.now(MARKET_ZONE);
         if (!startupRecovery
-                && (now.isBefore(LocalTime.of(9, 15)) || now.isAfter(LocalTime.of(15, 30)))) {
+                && (now.isBefore(LocalTime.of(9, 15)) || !now.isBefore(LocalTime.of(15, 30)))) {
             return;
         }
         if (!running.compareAndSet(false, true)) {
