@@ -64,6 +64,7 @@ public class MomentumTradingStateService {
         if (state.selectedToday == null) state.selectedToday = new LinkedHashSet<>();
         if (state.seenCandidates == null) state.seenCandidates = new LinkedHashSet<>();
         if (state.executedSchedules == null) state.executedSchedules = new LinkedHashSet<>();
+        if (state.cohortSelectedSymbols == null) state.cohortSelectedSymbols = new java.util.LinkedHashMap<>();
         if (!Double.isFinite(state.momentumThresholdPercent)
                 || state.momentumThresholdPercent <= 0.0 || state.momentumThresholdPercent > 20.0) {
             state.momentumThresholdPercent = 2.0;
@@ -120,6 +121,30 @@ public class MomentumTradingStateService {
         }
     }
 
+    public boolean tryReserveCohortSymbol(String raw, String cohortId, int dailyLimit) {
+        String symbol = normalizeSymbol(raw);
+        if (symbol == null || cohortId == null || dailyLimit < 1) return false;
+        synchronized (lock) {
+            rollDate();
+            if (state.blacklist.contains(symbol) || state.reserved.contains(symbol)
+                    || state.selectedToday.contains(symbol)) return false;
+            Set<String> selected = state.cohortSelectedSymbols.computeIfAbsent(cohortId, k -> new LinkedHashSet<>());
+            if (selected.size() >= dailyLimit) return false;
+            selected.add(symbol);
+            state.reserved.add(symbol);
+            state.selectedToday.add(symbol);
+            persist();
+            return true;
+        }
+    }
+
+    public int getCohortSelectedCount(String cohortId) {
+        synchronized (lock) {
+            Set<String> selected = state.cohortSelectedSymbols.get(cohortId);
+            return selected == null ? 0 : selected.size();
+        }
+    }
+
     public boolean tryReserveSymbol(String raw) {
         String symbol = normalizeSymbol(raw);
         if (symbol == null) return false;
@@ -158,7 +183,9 @@ public class MomentumTradingStateService {
     public void releaseReservationAfterNoOrder(String raw) {
         String s = normalizeSymbol(raw);
         if (s == null) return;
-        synchronized (lock) { state.reserved.remove(s); state.selectedToday.remove(s); persist(); }
+        synchronized (lock) { state.reserved.remove(s); state.selectedToday.remove(s);
+            for (Set<String> selected : state.cohortSelectedSymbols.values()) selected.remove(s);
+            persist(); }
     }
 
     public void onBuyCompleted(PendingOrder po) {
@@ -355,6 +382,7 @@ public class MomentumTradingStateService {
         public Set<String> selectedToday = new LinkedHashSet<>();
         public Set<String> seenCandidates = new LinkedHashSet<>();
         public Set<String> executedSchedules = new LinkedHashSet<>();
+        public java.util.Map<String, Set<String>> cohortSelectedSymbols = new java.util.LinkedHashMap<>();
         public boolean gainersEnabled = true;
         public boolean losersEnabled = true;
         public boolean whitelistEnabled = true;
