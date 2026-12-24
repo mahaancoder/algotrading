@@ -1,6 +1,7 @@
 package com.satyam.trading2.scheduler;
 
 import com.satyam.trading2.datamodel.Instrument;
+import com.satyam.trading2.datamodel.Order;
 import com.satyam.trading2.datamodel.PendingOrder;
 import com.satyam.trading2.datamodel.Position;
 import com.satyam.trading2.datamodel.Nifty500Stocks;
@@ -25,9 +26,10 @@ import java.util.List;
 /**
  * Holdings-only protective exit manager.
  *
- * Once LTP is more than 0.5% above the blended buy price, submits a broker-native
- * SELL SL-LIMIT with a trigger 0.35% below the activation-time LTP and a limit one tick
- * below that trigger. MIS positions continue to use their ordinary LIMIT exits.
+ * Activates after a 0.5% gain and places a SELL SL-LIMIT 0.35% below the
+ * activation high-water mark. Thereafter the high-water mark trails upward;
+ * each 0.1% advance from the last successful amendment reference may tighten
+ * the existing broker order in place. MIS exits remain separate.
  */
 @Slf4j
 @Service
@@ -36,6 +38,7 @@ public class HoldingsStopLossScheduler {
     private static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
     private static final double ACTIVATION_GAIN = 0.005;
     private static final double STOP_DISTANCE = 0.0035;
+    private static final double TRAIL_STEP = 0.001;
 
     private final PositionManager positionManager;
     private final BrokerOrderRouter brokerOrderRouter;
@@ -69,8 +72,7 @@ public class HoldingsStopLossScheduler {
                 || buyPrice <= 0 || quantity <= 0) return;
 
         synchronized (SellLifecycleLockRegistry.lockFor(position)) {
-            // Never allow the old fixed target / quick-exit order to overlap with
-            // the protective SL-LIMIT. Cancellation must be broker-confirmed zero-fill.
+            // Remove legacy target orders before transferring exit ownership to the SL.
             if (position.getTargetOrderId() != null) {
                 if (!brokerOrderRouter.cancelAndConfirmSell(position, position.getTargetOrderId(), 2500L)) return;
                 position.setTargetOrderId(null);
@@ -85,26 +87,31 @@ public class HoldingsStopLossScheduler {
                 positionManager.updatePosition(position);
             }
 
-            // An existing protective order owns the holding exit. Never duplicate it.
-            if (position.getStopLossOrderId() != null
-                    && !position.getStopLossOrderId().trim().isEmpty()) return;
-
-            // Only brokers that explicitly advertise SELL SL-LIMIT are eligible.
             if (!brokerOrderRouter.supportsSellStopLossLimit(position)) return;
-
             double ltp = LatestPriceHelper.getLatestPrice(symbol);
-            if (!Double.isFinite(ltp) || ltp <= buyPrice * (1.0 + ACTIVATION_GAIN)) return;
+            if (!Double.isFinite(ltp) || ltp <= 0) return;
 
-            Instrument instrument = Nifty500Stocks.Nifty500SymbolToInstrument.get(symbol.toUpperCase(java.util.Locale.ROOT));
-            if (instrument == null || !Double.isFinite(instrument.getTickSize()) || instrument.getTickSize() <= 0) {
+            Instrument instrument = Nifty500Stocks.Nifty500SymbolToInstrument.get(
+                    symbol.toUpperCase(java.util.Locale.ROOT));
+            if (instrument == null || !Double.isFinite(instrument.getTickSize())
+                    || instrument.getTickSize() <= 0) {
                 log.warn("[HoldingsSL] Missing valid instrument tick size for {}; no order submitted", symbol);
                 return;
             }
             double tick = instrument.getTickSize();
-            double trigger = floorToTick(ltp * (1.0 - STOP_DISTANCE), tick);
+
+            String existingOrderId = position.getStopLossOrderId();
+            if (existingOrderId != null && !existingOrderId.trim().isEmpty()) {
+                trailExistingStop(position, existingOrderId, ltp, tick, quantity);
+                return;
+            }
+
+            if (ltp <= buyPrice * (1.0 + ACTIVATION_GAIN)) return;
+            double highWater = Math.max(ltp, position.getHoldingsSlHighWaterMark());
+            double trigger = floorToTick(highWater * (1.0 - STOP_DISTANCE), tick);
             double limit = roundToTick(trigger - tick, tick);
             if (trigger <= limit || limit <= 0 || trigger >= ltp) {
-                log.warn("[HoldingsSL] Invalid/stale SL prices for {} ltp={} trigger={} limit={}",
+                log.warn("[HoldingsSL] Invalid/stale initial SL prices for {} ltp={} trigger={} limit={}",
                         symbol, ltp, trigger, limit);
                 return;
             }
@@ -120,10 +127,79 @@ public class HoldingsStopLossScheduler {
             position.setStopLossOrderId(orderId);
             position.setTargetOrderId(null);
             position.setTargetPlaced(false);
+            position.setHoldingsSlHighWaterMark(highWater);
+            position.setHoldingsSlLastTrailReference(highWater);
+            position.setHoldingsSlTriggerPrice(trigger);
+            position.setHoldingsSlLimitPrice(limit);
             positionManager.updatePosition(position);
-            log.info("[HoldingsSL] Protective SL-LIMIT placed symbol={} qty={} buy={} ltp={} trigger={} limit={} orderId={}",
-                    symbol, quantity, buyPrice, ltp, trigger, limit, orderId);
+            log.info("[HoldingsSL] Protective SL-LIMIT placed symbol={} qty={} buy={} ltp={} hwm={} trigger={} limit={} orderId={}",
+                    symbol, quantity, buyPrice, ltp, highWater, trigger, limit, orderId);
         }
+    }
+
+    private void trailExistingStop(Position position, String orderId, double ltp,
+                                   double tick, int quantity) throws IOException {
+        // A pre-existing order may have been created before trailing metadata was
+        // introduced. Bootstrap only from broker-confirmed order prices; never guess
+        // its current trigger/limit or risk moving protection downward.
+        if (position.getHoldingsSlTriggerPrice() <= 0
+                || position.getHoldingsSlLimitPrice() <= 0
+                || position.getHoldingsSlLastTrailReference() <= 0
+                || position.getHoldingsSlHighWaterMark() <= 0) {
+            Order brokerOrder = brokerOrderRouter.getStopLossOrderSnapshot(position, orderId);
+            if (brokerOrder == null || brokerOrder.getTriggerPrice() == null
+                    || brokerOrder.getPrice() == null || brokerOrder.getFilledQuantity() == null
+                    || brokerOrder.getFilledQuantity() != 0 || brokerOrder.getQuantity() == null
+                    || brokerOrder.getQuantity() != quantity
+                    || !("OPEN".equalsIgnoreCase(brokerOrder.getStatus())
+                        || "TRIGGER PENDING".equalsIgnoreCase(brokerOrder.getStatus()))) {
+                log.warn("[HoldingsSL] Cannot bootstrap trailing state from broker order symbol={} orderId={}",
+                        position.getSymbol(), orderId);
+                return;
+            }
+            position.setHoldingsSlTriggerPrice(brokerOrder.getTriggerPrice());
+            position.setHoldingsSlLimitPrice(brokerOrder.getPrice());
+            position.setHoldingsSlHighWaterMark(ltp);
+            position.setHoldingsSlLastTrailReference(ltp);
+            positionManager.updatePosition(position);
+            log.info("[HoldingsSL] Bootstrapped trailing state from broker order symbol={} orderId={} hwm={} trigger={} limit={}",
+                    position.getSymbol(), orderId, ltp, brokerOrder.getTriggerPrice(), brokerOrder.getPrice());
+            return;
+        }
+
+        double highWater = Math.max(position.getHoldingsSlHighWaterMark(), ltp);
+        if (highWater > position.getHoldingsSlHighWaterMark()) {
+            position.setHoldingsSlHighWaterMark(highWater);
+            positionManager.updatePosition(position);
+        }
+
+        double reference = position.getHoldingsSlLastTrailReference();
+        if (highWater < reference * (1.0 + TRAIL_STEP)) return;
+
+        double newTrigger = floorToTick(highWater * (1.0 - STOP_DISTANCE), tick);
+        double newLimit = roundToTick(newTrigger - tick, tick);
+        // Tick rounding can collapse a 0.1% move to the same price. Wait for a
+        // sufficiently large HWM advance; do not reset the reference prematurely.
+        if (newTrigger <= position.getHoldingsSlTriggerPrice()
+                || newLimit <= position.getHoldingsSlLimitPrice()
+                || newTrigger <= newLimit || newLimit <= 0) return;
+
+        boolean modifiedAndConfirmed = brokerOrderRouter.modifyStopLossSellIfHigher(
+                position, orderId, newTrigger, newLimit, quantity);
+        if (!modifiedAndConfirmed) {
+            log.warn("[HoldingsSL] SL amendment not broker-confirmed; retaining old trail reference symbol={} orderId={} requestedTrigger={} requestedLimit={}",
+                    position.getSymbol(), orderId, newTrigger, newLimit);
+            return;
+        }
+
+        position.setHoldingsSlLastTrailReference(highWater);
+        position.setHoldingsSlTriggerPrice(newTrigger);
+        position.setHoldingsSlLimitPrice(newLimit);
+        positionManager.updatePosition(position);
+        log.info("[HoldingsSL] SL-LIMIT trailed symbol={} orderId={} hwm={} oldTrigger={} newTrigger={} oldLimit={} newLimit={} trailStepPct=0.1",
+                position.getSymbol(), orderId, highWater,
+                position.getHoldingsSlTriggerPrice(), newTrigger,
+                position.getHoldingsSlLimitPrice(), newLimit);
     }
 
     private static double floorToTick(double price, double tick) {
