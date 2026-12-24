@@ -41,6 +41,12 @@ public class MomentumTradingCoordinator {
     @org.springframework.beans.factory.annotation.Value("${momentum.trailing.enabled:true}")
     private boolean momentumTrailingEnabled;
 
+    @org.springframework.beans.factory.annotation.Value("${momentum.cohorts.enabled:true}")
+    private boolean cohortEntriesEnabled;
+
+    @org.springframework.beans.factory.annotation.Value("${momentum.cohorts.max-per-cohort-per-day:10}")
+    private int maxEntriesPerCohortPerDay;
+
     private final StockSelectionService selection;
     private final MomentumTradingStateService state;
     private final OrderExecutionService execution;
@@ -239,7 +245,10 @@ public class MomentumTradingCoordinator {
 
                 // This is the final atomic guard against another batch/thread
                 // reserving the same symbol after the snapshots above.
-                if (!state.tryReserveSymbol(symbol)) {
+                boolean reservedForCohort = candidate.cohortId != null
+                        ? state.tryReserveCohortSymbol(symbol, candidate.cohortId, maxEntriesPerCohortPerDay)
+                        : state.tryReserveSymbol(symbol);
+                if (!reservedForCohort) {
                     preflightSkipReasons.merge("RESERVATION_CONFLICT", 1, Integer::sum);
                     skipped++;
                     continue;
@@ -307,8 +316,9 @@ public class MomentumTradingCoordinator {
         log.info("[BUY-OBS] BUY_WORKER_STARTED executionId={} symbol={} queueDelayMs={} thread={}",
                 executionId, task.symbol, workerStartEpochMs - taskSubmittedEpochMs,
                 Thread.currentThread().getName());
+        String strategyName = task.candidate.cohortId == null ? STRATEGY : STRATEGY + "-" + task.candidate.cohortId;
         TradeSignal signal = new TradeSignal(BUY, task.symbol, task.ltp, 0.0,
-                task.ltp * 1.01, task.quantity, task.candidate.reason, STRATEGY);
+                task.ltp * 1.01, task.quantity, task.candidate.reason, strategyName);
         signal.setEntryType(task.candidate.entryType);
 
         try {
@@ -373,6 +383,11 @@ public class MomentumTradingCoordinator {
                 }
             }
         }
+        if (cohortEntriesEnabled) {
+            for (Candidate candidate : cohortCandidates()) {
+                map.putIfAbsent(candidate.symbol, candidate);
+            }
+        }
         if (state.isGainersEnabled()) {
             for (StockChange stock : selection.getCurrentGainers()) {
                 map.putIfAbsent(stock.getSymbol(), new Candidate(stock.getSymbol(),
@@ -387,6 +402,47 @@ public class MomentumTradingCoordinator {
         }
         return new ArrayList<>(map.values());
     }
+
+    /**
+     * Scan the entire configured Nifty 500 universe, independent of the legacy
+     * gainers/losers threshold. Cohort boundaries reproduce the December sample.
+     */
+    private List<Candidate> cohortCandidates() {
+        List<Candidate> result = new ArrayList<>();
+        List<CohortMatch> c1 = new ArrayList<>(), c2 = new ArrayList<>(), c3 = new ArrayList<>();
+        for (String symbol : com.satyam.trading2.datamodel.Nifty500Stocks.tradingSymbols) {
+            if (state.isBlacklisted(symbol) || state.isReserved(symbol) || state.isSelectedToday(symbol)
+                    || hasOpenPosition(symbol)) continue;
+            double previousClose = selection.getPreviousClose(symbol);
+            double open = selection.getOpenPrice(symbol);
+            double ltp = selection.getLatestPrice(symbol);
+            if (!validPrice(previousClose) || !validPrice(open) || !validPrice(ltp)) continue;
+            double openingGap = (open / previousClose - 1.0) * 100.0;
+            double entryVsOpen = (ltp / open - 1.0) * 100.0;
+            if (openingGap >= 0.0 && openingGap < 0.5 && entryVsOpen >= -2.0 && entryVsOpen < -1.0) {
+                c1.add(new CohortMatch(symbol, Math.abs(entryVsOpen + 1.5)));
+            } else if (openingGap >= -0.5 && openingGap < 0.0 && entryVsOpen >= -1.0 && entryVsOpen < -0.5) {
+                c2.add(new CohortMatch(symbol, Math.abs(entryVsOpen + 0.75)));
+            } else if (openingGap >= 0.0 && openingGap < 0.5 && entryVsOpen > 2.0) {
+                c3.add(new CohortMatch(symbol, Math.abs(entryVsOpen - 2.5)));
+            }
+        }
+        appendTopCohort(result, c1, "DEC_LONG_C1", "December cohort 1: open gap 0..+0.5%, entry 1..2% below open");
+        appendTopCohort(result, c2, "DEC_LONG_C2", "December cohort 2: open gap -0.5..0%, entry 0.5..1% below open");
+        appendTopCohort(result, c3, "DEC_LONG_C3", "December cohort 3: open gap 0..+0.5%, entry above +2% from open");
+        return result;
+    }
+
+    private void appendTopCohort(List<Candidate> target, List<CohortMatch> matches, String cohortId, String reason) {
+        int remaining = Math.max(0, maxEntriesPerCohortPerDay - state.getCohortSelectedCount(cohortId));
+        matches.sort(Comparator.comparingDouble(m -> m.distanceFromBucketCenter));
+        for (CohortMatch match : matches) {
+            if (remaining-- <= 0) break;
+            target.add(new Candidate(match.symbol, EntryType.TOP_GAINER, reason, cohortId));
+        }
+    }
+
+    private boolean validPrice(double value) { return Double.isFinite(value) && value > 0.0; }
 
     private double budgetForNow() {
         LocalTime now = LocalTime.now(ZONE);
@@ -469,6 +525,13 @@ public class MomentumTradingCoordinator {
         snapshot.put("losers", mapStocks(selection.getCurrentLosers()));
         snapshot.put("previousCloseCount", selection.getPreviousCloseCount());
         snapshot.put("livePriceCount", StockSelectionService.getLivePriceCount());
+        snapshot.put("openPriceCount", selection.getOpenPriceCount());
+        snapshot.put("cohortEntriesEnabled", cohortEntriesEnabled);
+        snapshot.put("maxEntriesPerCohortPerDay", maxEntriesPerCohortPerDay);
+        snapshot.put("cohortDailyCounts", Map.of(
+                "DEC_LONG_C1", state.getCohortSelectedCount("DEC_LONG_C1"),
+                "DEC_LONG_C2", state.getCohortSelectedCount("DEC_LONG_C2"),
+                "DEC_LONG_C3", state.getCohortSelectedCount("DEC_LONG_C3")));
         snapshot.put("lastSelectionRefreshEpochMs", selection.getLastSelectionRefreshEpochMs());
         snapshot.put("blacklist", state.getBlacklist());
         snapshot.put("whitelist", state.getWhitelist());
@@ -533,11 +596,23 @@ public class MomentumTradingCoordinator {
         final String symbol;
         final EntryType entryType;
         final String reason;
+        final String cohortId;
 
-        Candidate(String symbol, EntryType entryType, String reason) {
+        Candidate(String symbol, EntryType entryType, String reason) { this(symbol, entryType, reason, null); }
+        Candidate(String symbol, EntryType entryType, String reason, String cohortId) {
             this.symbol = symbol;
             this.entryType = entryType;
             this.reason = reason;
+            this.cohortId = cohortId;
+        }
+    }
+
+    private static class CohortMatch {
+        final String symbol;
+        final double distanceFromBucketCenter;
+        CohortMatch(String symbol, double distanceFromBucketCenter) {
+            this.symbol = symbol;
+            this.distanceFromBucketCenter = distanceFromBucketCenter;
         }
     }
 

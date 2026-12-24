@@ -20,6 +20,7 @@ public class StockSelectionService {
 
     private final MomentumTradingStateService stateService;
     private final Map<String, Double> prevCloseMap = new ConcurrentHashMap<>();
+    private final Map<String, Double> openPriceMap = new ConcurrentHashMap<>();
     private static final Map<String, Double> ltpMap = new ConcurrentHashMap<>();
 
     // Immutable snapshots are replaced atomically after each calculation.
@@ -50,6 +51,7 @@ public class StockSelectionService {
         LocalDate today = LocalDate.now(ZONE);
         if (!today.equals(selectionDate)) {
             prevCloseMap.clear();
+            openPriceMap.clear();
             ltpMap.clear();
             selectedGainers = Collections.emptySet();
             selectedLosers = Collections.emptySet();
@@ -204,6 +206,18 @@ public class StockSelectionService {
     public double getPreviousClose(String symbol) {
         return prevCloseMap.getOrDefault(symbol, 0.0);
     }
+
+    public void setOpenPrice(String symbol, double price) {
+        if (symbol != null && Double.isFinite(price) && price > 0.0) {
+            openPriceMap.putIfAbsent(symbol, price);
+        }
+    }
+
+    public double getOpenPrice(String symbol) {
+        return openPriceMap.getOrDefault(symbol, 0.0);
+    }
+
+    public int getOpenPriceCount() { return openPriceMap.size(); }
 
     public int getPreviousCloseCount() {
         return prevCloseMap.size();
