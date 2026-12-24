@@ -286,91 +286,31 @@ public class OrderCompletionProcessor {
                             + pendingOrder.getSymbol() + "; trailing activation is blocked pending reconciliation.");
                 }
             } else if (isHolding) {
-                // ===== CNC / HOLDING: Dual sell-order strategy =====
-                //
-                // Sell Order A ("holding target"):
-                //   qty  = total holdings (existing + new buy)
-                //   price = blended avg × 1.0003  (0.03% above blended avg)
-                //
-                // Sell Order B ("quick exit"):
-                //   qty  = new buy qty only
-                //   price = new buy avg × 1.01    (1% above new buy — same as MIS target)
-                //
-                // When either fills → cancel the other.
-
-                double blendedAvg = newAvg;  // already computed as weighted avg of old + new
-                double holdingTargetPrice = blendedAvg * 1.0003;
-                double quickExitPrice = pendingOrder.getAvgPrice() * 1.01;
-                int newBuyQty = pendingOrder.getFilledQty();
-
-//                System.out.println("🎯 [OrderCompletionProcessor] CNC dual sell for " + pendingOrder.getSymbol() +
-//                                 " | Blended avg: ₹" + String.format("%.2f", blendedAvg) +
-//                                 " | Holding target: ₹" + String.format("%.2f", holdingTargetPrice) + " (qty=" + newQty + ")" +
-//                                 " | Quick exit: ₹" + String.format("%.2f", quickExitPrice) + " (qty=" + newBuyQty + ")");
-
-                // --- Cancel any existing sell orders for this holding (both primary + secondary) ---
+                // Holdings no longer receive an immediate fixed LIMIT target.
+                // HoldingsStopLossScheduler waits for LTP > blended buy price by 0.5%,
+                // then places one broker-native SELL SL-LIMIT. Retire legacy targets
+                // only after broker-confirmed zero-fill cancellation; unresolved IDs
+                // remain attached so the protective scheduler fails closed.
                 String oldTargetOrderId = position.getTargetOrderId();
                 String oldSecondaryOrderId = position.getSecondaryTargetOrderId();
-                if (oldTargetOrderId != null) {
-                    try { cancelViaBroker(position, oldTargetOrderId); } catch (Exception ignored) {}
-                }
-                if (oldSecondaryOrderId != null) {
-                    try { cancelViaBroker(position, oldSecondaryOrderId); } catch (Exception ignored) {}
-                }
-
-                // --- Sell Order A: holding target (total qty, 0.03% above blended avg) ---
-                // If a legacy secondary SELL exists, do not place a new full-quantity
-                // primary SELL until that order is reconciled. A cancel request alone is
-                // not proof that the secondary order cannot still execute.
-                if (oldSecondaryOrderId != null) {
-                    System.err.println("🛑 [OrderCompletionProcessor] Not placing a replacement holding SELL for "
-                            + pendingOrder.getSymbol() + " while legacy secondary SELL "
-                            + oldSecondaryOrderId + " is unresolved.");
-                    position.setTargetPlaced(false);
-                } else if (com.satyam.trading2.helpers.CircuitLimitChecker.isSpecificTargetWithinCircuitLimits(pendingOrder.getSymbol(), holdingTargetPrice)) {
-                    String holdingSellOrderId = placeTargetSell(
-                            position, pendingOrder.getSymbol(), holdingTargetPrice, newQty, oldTargetOrderId, true, position.getStrategy());
-                    if (holdingSellOrderId != null) {
-                        position.setTargetOrderId(holdingSellOrderId);
-                        position.setTargetPlaced(true);
-                        PendingOrder targetPO = createSellPending(
-                                position, holdingSellOrderId, pendingOrder.getSymbol(),
-                                pendingOrder.getStrategy(), newQty, holdingTargetPrice, true);
-                        pendingOrderRepository.save(targetPO);
-                        System.out.println("✅ [OrderCompletionProcessor] Holding target sell placed: " + holdingSellOrderId +
-                                         " (qty=" + newQty + ", price=₹" + String.format("%.2f", holdingTargetPrice) + ")");
-                    } else {
-                        System.err.println("❌ [OrderCompletionProcessor] Holding target sell FAILED for " + pendingOrder.getSymbol());
-                        position.setTargetPlaced(false);
-                        position.setTargetOrderId(null);
-                    }
-                } else {
-                    System.out.println("🚫 [OrderCompletionProcessor] Holding target price hits circuit limit — skipping sell A");
-                    position.setTargetPlaced(false);
+                boolean targetSafe = oldTargetOrderId == null
+                        || brokerOrderRouter.cancelAndConfirmSell(position, oldTargetOrderId, 2500L);
+                boolean secondarySafe = oldSecondaryOrderId == null
+                        || brokerOrderRouter.cancelAndConfirmSell(position, oldSecondaryOrderId, 2500L);
+                if (targetSafe) {
                     position.setTargetOrderId(null);
+                    position.setTargetPlaced(false);
                 }
-
-                // SAFETY: Do not place a second, overlapping SELL order for the new
-                // buy quantity. The primary holding target already covers the full
-                // holding quantity (new + existing shares); a concurrent quick-exit
-                // SELL can execute before the primary cancellation is confirmed and
-                // sell more shares than are owned.
-                // Do not forget a legacy secondary order merely because cancellation
-                // was requested. Keep its ID attached until broker reconciliation confirms
-                // it is terminal and its fills have been accounted for. The trailing
-                // scheduler fails closed while this ID remains associated with the holding.
-                if (oldSecondaryOrderId == null) {
+                if (secondarySafe) {
+                    position.setSecondaryTargetOrderId(null);
                     position.setSecondaryTargetQty(0);
                     position.setSecondaryTargetPlaced(false);
-                } else {
-                    position.setSecondaryTargetOrderId(oldSecondaryOrderId);
-                    position.setSecondaryTargetPlaced(true);
-                    System.err.println("🛑 [OrderCompletionProcessor] Legacy secondary SELL "
-                            + oldSecondaryOrderId + " remains unresolved for " + pendingOrder.getSymbol()
-                            + "; manual/broker reconciliation is required before another SELL is placed.");
                 }
-                System.out.println("🛡️ [OrderCompletionProcessor] Holding uses one SELL order only for "
-                        + pendingOrder.getSymbol() + " (qty=" + newQty + ") for new orders.");
+                if (!targetSafe || !secondarySafe) {
+                    System.err.println("[OrderCompletionProcessor] Holding protection delayed for "
+                            + pendingOrder.getSymbol()
+                            + ": legacy SELL cancellation/fill reconciliation is unresolved.");
+                }
 
             } else {
                 // ===== INTRADAY / MIS: Single target sell order (existing logic) =====
