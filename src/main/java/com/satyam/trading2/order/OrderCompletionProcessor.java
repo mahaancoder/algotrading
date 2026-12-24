@@ -334,14 +334,11 @@ public class OrderCompletionProcessor {
 //                                + " with qty=" + newQty + " and target=₹" + String.format("%.2f", target));
                     }
 
-                    String newTargetOrderId = placeTargetSell(position, pendingOrder.getSymbol(), target, newQty, oldTargetOrderId, false, position.getStrategy());
+                    String newTargetOrderId = brokerOrderRouter.placeTargetSellAfterConfirmedBuy(
+                            position, pendingOrder.getSymbol(), target, newQty, oldTargetOrderId, position.getStrategy());
                     if(newTargetOrderId != null) {
                         position.setTargetOrderId(newTargetOrderId);
                         position.setTargetPlaced(true);
-                        PendingOrder targetPO = createSellPending(
-                                position, newTargetOrderId, pendingOrder.getSymbol(),
-                                pendingOrder.getStrategy(), newQty, target, false);
-                        pendingOrderRepository.save(targetPO);
 //                        System.out.println("✅ [OrderCompletionProcessor] Successfully placed target order " + newTargetOrderId
 //                                + " for " + pendingOrder.getSymbol() + " (qty=" + newQty + ", target=₹" + String.format("%.2f", target) + ")");
                     } else {
