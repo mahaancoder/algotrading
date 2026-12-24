@@ -114,7 +114,6 @@ public class HoldingsStopLossScheduler {
 
             PendingOrder pending = brokerOrderRouter.createSellPending(
                     position, orderId, symbol, position.getStrategy(), quantity, limit, true);
-            pending.setStopLossOrder(true);
             pendingOrderRepository.save(pending);
 
             position.setStopLossOrderId(orderId);
