@@ -31,9 +31,9 @@ public class HoldingsTargetSetScheduler {
 
 
     /**
-     * First run at 9:05 AM with 1% target
+     * Legacy 9:05 holdings target pass (intentionally unscheduled).
      */
-    @Scheduled(cron = "0 05 9 * * MON-FRI")
+    // Disabled: holdings are protected by HoldingsStopLossScheduler after a +0.5% recovery.
     public void morningHoldingCheck_905() throws Exception {
         System.out.println("🕐 [9:05 AM] Running Holdings Target Set with 1.0% target");
         morningHoldingCheckWithTarget(1.003); // 0.3% target
