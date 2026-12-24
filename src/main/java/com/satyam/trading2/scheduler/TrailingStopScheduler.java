@@ -35,9 +35,9 @@ public class TrailingStopScheduler {
 
     private static final double MIN_TARGET_CHANGE_FRACTION = 0.001; // 0.1%
 
-    // Disabled: MomentumTrailingExitService is the sole owner of protective exits.
-    // Keep this method for an explicit rollback only; it is not scheduled or invoked.
-    @Deprecated
+    // Legacy price-target trailing remains active for non-momentum Kite MIS positions.
+    // Momentum strategy positions are owned exclusively by MomentumTrailingExitService.
+    @Scheduled(fixedDelayString = "${trailing.stop.scheduler.interval-ms:10000}")
     public void updateTrailingStops() {
         if (killSwitchService.isActive()) {
             System.out.println("🛑 [TrailingStopScheduler] Skipped - Kill switch is ACTIVE");
@@ -78,6 +78,8 @@ public class TrailingStopScheduler {
                     // Momentum has its own SL-LIMIT trailing lifecycle; never let the
                     // legacy target-price scheduler replace that protective order.
                     .filter(p -> !p.isExitProcessed())
+                    .filter(brokerOrderRouter::isKite)
+                    .filter(p -> !com.satyam.trading2.service.MomentumTrailingPolicy.isManagedStrategy(p.getStrategy()))
                     .collect(Collectors.toList());
 
             if (openPositions.isEmpty()) {
@@ -177,8 +179,12 @@ public class TrailingStopScheduler {
                             continue;
                         }
 
+                        // The previous order was already cancelled and its terminal
+                        // zero-fill state confirmed above. Pass no replacement ID so
+                        // the router submits exactly one new order instead of attempting
+                        // to cancel the already-retired order a second time.
                         String newOrderId = brokerOrderRouter.placeTargetSell(
-                                d.position, d.symbol, d.ltp, d.qty, d.oldOrderId,
+                                d.position, d.symbol, d.ltp, d.qty, null,
                                 d.isHolding, d.position.getStrategy());
 
                     if (newOrderId != null) {
