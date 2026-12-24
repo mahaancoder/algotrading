@@ -44,7 +44,7 @@ public class MomentumTradingCoordinator {
     @org.springframework.beans.factory.annotation.Value("${momentum.cohorts.enabled:true}")
     private boolean cohortEntriesEnabled;
 
-    @org.springframework.beans.factory.annotation.Value("${momentum.cohorts.max-per-cohort-per-day:5}")
+    @org.springframework.beans.factory.annotation.Value("${momentum.cohorts.max-per-cohort-per-day:10}")
     private int maxEntriesPerCohortPerDay;
 
     private final StockSelectionService selection;
