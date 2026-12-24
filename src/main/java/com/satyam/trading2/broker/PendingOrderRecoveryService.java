@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -36,7 +37,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RequiredArgsConstructor
 public class PendingOrderRecoveryService {
 
-    private static final long MIN_ORDER_AGE_MS = 30_000L;
+    private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
+    private static final long MIN_ORDER_AGE_MS = 5_000L;
 
     private final KiteBrokerProvider kiteBrokerProvider;
     private final OrderServiceV2 orderServiceV2;
@@ -50,7 +52,7 @@ public class PendingOrderRecoveryService {
         reconcilePendingOrders(true);
     }
 
-    @Scheduled(fixedDelayString = "${trading.pending-order-recovery-delay-ms:60000}")
+    @Scheduled(fixedDelayString = "${trading.pending-order-recovery-delay-ms:5000}")
     public void reconcilePendingOrders() {
         reconcilePendingOrders(false);
     }
@@ -58,7 +60,7 @@ public class PendingOrderRecoveryService {
     private void reconcilePendingOrders(boolean startupRecovery) {
         // Avoid needless polling outside the regular session. Startup recovery
         // still runs once regardless of time, so overnight terminal events recover.
-        LocalTime now = LocalTime.now();
+        LocalTime now = LocalTime.now(MARKET_ZONE);
         if (!startupRecovery
                 && (now.isBefore(LocalTime.of(9, 15)) || now.isAfter(LocalTime.of(15, 30)))) {
             return;
