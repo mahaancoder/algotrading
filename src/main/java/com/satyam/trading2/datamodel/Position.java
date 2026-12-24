@@ -34,6 +34,12 @@ public class Position {
     private String entryOrderId;
     private String stopLossOrderId;
 
+    // Persisted holdings SL-LIMIT trailing state (price values, not percentages).
+    private double holdingsSlHighWaterMark;
+    private double holdingsSlLastTrailReference;
+    private double holdingsSlTriggerPrice;
+    private double holdingsSlLimitPrice;
+
 
     private PositionType positionType;
     private long createdAt;

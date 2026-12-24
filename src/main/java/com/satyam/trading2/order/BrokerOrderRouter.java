@@ -455,6 +455,38 @@ public class BrokerOrderRouter {
         }
     }
 
+    /** Fetch one authoritative Kite order snapshot for a position-owned SL order. */
+    public Order getStopLossOrderSnapshot(Position position, String orderId) {
+        if (position == null || orderId == null || !isKite(position)) return null;
+        List<Order> snapshot = orderServiceV2.fetchOrdersSnapshot();
+        if (snapshot == null) return null;
+        return snapshot.stream().filter(java.util.Objects::nonNull)
+                .filter(order -> orderId.equals(order.getOrderId()))
+                .findFirst().orElse(null);
+    }
+
+    /**
+     * Amend a holding SL only when the broker's current working trigger AND limit
+     * are both lower than the requested values. This enforces monotonic protection
+     * even for positions created before persisted trailing metadata existed.
+     */
+    public boolean modifyStopLossSellIfHigher(Position position, String orderId,
+                                               double triggerPrice, double limitPrice, int quantity) {
+        Order current = getStopLossOrderSnapshot(position, orderId);
+        if (current == null || current.getTriggerPrice() == null || current.getPrice() == null
+                || current.getFilledQuantity() == null || current.getFilledQuantity() != 0
+                || current.getQuantity() == null || current.getQuantity() != quantity
+                || !("OPEN".equalsIgnoreCase(current.getStatus())
+                    || "TRIGGER PENDING".equalsIgnoreCase(current.getStatus()))
+                || triggerPrice <= current.getTriggerPrice()
+                || limitPrice <= current.getPrice()) {
+            return false;
+        }
+        if (!modifyStopLossSell(position, orderId, triggerPrice, limitPrice, quantity)) return false;
+        return Boolean.TRUE.equals(isStopLossAmendmentBrokerConfirmed(
+                orderId, triggerPrice, limitPrice, quantity));
+    }
+
     /**
      * Verify an acknowledged SL amendment against a fresh Kite order-book snapshot.
      * null means the snapshot/order is unavailable; false means the broker still
