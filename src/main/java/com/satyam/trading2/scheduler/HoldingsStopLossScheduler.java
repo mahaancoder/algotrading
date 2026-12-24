@@ -184,6 +184,8 @@ public class HoldingsStopLossScheduler {
                 || newLimit <= position.getHoldingsSlLimitPrice()
                 || newTrigger <= newLimit || newLimit <= 0) return;
 
+        double oldTrigger = position.getHoldingsSlTriggerPrice();
+        double oldLimit = position.getHoldingsSlLimitPrice();
         boolean modifiedAndConfirmed = brokerOrderRouter.modifyStopLossSellIfHigher(
                 position, orderId, newTrigger, newLimit, quantity);
         if (!modifiedAndConfirmed) {
@@ -198,8 +200,7 @@ public class HoldingsStopLossScheduler {
         positionManager.updatePosition(position);
         log.info("[HoldingsSL] SL-LIMIT trailed symbol={} orderId={} hwm={} oldTrigger={} newTrigger={} oldLimit={} newLimit={} trailStepPct=0.1",
                 position.getSymbol(), orderId, highWater,
-                position.getHoldingsSlTriggerPrice(), newTrigger,
-                position.getHoldingsSlLimitPrice(), newLimit);
+                oldTrigger, newTrigger, oldLimit, newLimit);
     }
 
     private static double floorToTick(double price, double tick) {
