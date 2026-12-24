@@ -570,7 +570,7 @@ public class BrokerOrderRouter {
      * periodic broker reconciliation workflow, not queried synchronously here.
      */
     public String placeTargetSellAfterConfirmedBuy(Position position, String symbol, double price,
-                                                   int qty, String existingOrderId, String strategy) {
+                                                   int qty, String existingOrderId, String strategy) throws java.io.IOException {
         if (position == null || symbol == null || strategy == null || qty <= 0
                 || !Double.isFinite(price) || price <= 0 || !isKite(position)
                 || !position.isOpen() || position.isExitProcessed()
