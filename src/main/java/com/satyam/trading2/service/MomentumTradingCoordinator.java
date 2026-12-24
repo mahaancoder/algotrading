@@ -411,6 +411,8 @@ public class MomentumTradingCoordinator {
         List<Candidate> result = new ArrayList<>();
         List<CohortMatch> c1 = new ArrayList<>(), c2 = new ArrayList<>(), c3 = new ArrayList<>();
         for (String symbol : com.satyam.trading2.datamodel.Nifty500Stocks.tradingSymbols) {
+            if (state.isBlacklisted(symbol) || state.isReserved(symbol) || state.isSelectedToday(symbol)
+                    || hasOpenPosition(symbol)) continue;
             double previousClose = selection.getPreviousClose(symbol);
             double open = selection.getOpenPrice(symbol);
             double ltp = selection.getLatestPrice(symbol);
