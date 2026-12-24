@@ -557,6 +557,89 @@ public class BrokerOrderRouter {
      * data fails closed. Filled shares are already reflected in broker inventory,
      * so only the unfilled order remainder is reserved.
      */
+    /**
+     * Latency-sensitive MIS target path invoked only after a broker-confirmed BUY
+     * completion has been durably accounted in PositionManager. It deliberately
+     * performs no broker inventory/order-book reads: the confirmed BUY fill and
+     * the locally-owned position/pending-order ledger are the authorization
+     * snapshot for this transition. The only broker request is one order POST for
+     * a new target, or one in-place PUT when an existing zero-fill target exists.
+     *
+     * This fast path assumes the application is the sole writer of automated
+     * SELLs for its managed account. External/manual orders are reconciled by the
+     * periodic broker reconciliation workflow, not queried synchronously here.
+     */
+    public String placeTargetSellAfterConfirmedBuy(Position position, String symbol, double price,
+                                                   int qty, String existingOrderId, String strategy) {
+        if (position == null || symbol == null || strategy == null || qty <= 0
+                || !Double.isFinite(price) || price <= 0 || !isKite(position)
+                || !position.isOpen() || position.isExitProcessed()
+                || !symbol.equalsIgnoreCase(position.getSymbol())
+                || qty > position.getTotalQuantity()) {
+            System.err.println("[BrokerOrderRouter] Refusing invalid confirmed-BUY target for " + symbol);
+            return null;
+        }
+
+        synchronized (SellLifecycleLockRegistry.lockFor(position)) {
+            String brokerName = brokerOf(position);
+            long localInventory = positionManager.getPositionsForSymbol(symbol).values().stream()
+                    .filter(java.util.Objects::nonNull)
+                    .filter(Position::isOpen)
+                    .filter(p -> !p.isExitProcessed())
+                    .filter(p -> brokerName.equalsIgnoreCase(brokerOf(p)))
+                    .filter(p -> p.getPositionType() == position.getPositionType())
+                    .mapToLong(p -> Math.max(0, p.getTotalQuantity()))
+                    .sum();
+
+            long reservedByOtherSells = pendingOrderRepository.findOpenOrders().stream()
+                    .filter(java.util.Objects::nonNull)
+                    .filter(p -> p.getSide() == TradeSide.SELL)
+                    .filter(p -> symbol.equalsIgnoreCase(p.getSymbol()))
+                    .filter(p -> p.getPositionType() == position.getPositionType())
+                    .filter(p -> brokerName.equalsIgnoreCase(p.getBroker() == null ? "KITE" : p.getBroker()))
+                    .filter(p -> {
+                        String id = p.getBrokerOrderId() != null ? p.getBrokerOrderId() : p.getOrderId();
+                        return existingOrderId == null || !existingOrderId.equals(id);
+                    })
+                    .mapToLong(p -> Math.max(0L, (long) p.getRequestQty() - p.getFilledQty()))
+                    .sum();
+
+            if (localInventory <= 0 || localInventory - reservedByOtherSells < qty) {
+                System.err.println("[BrokerOrderRouter] Confirmed-BUY target blocked by local inventory "
+                        + "reservation: symbol=" + symbol + " local=" + localInventory
+                        + " otherSellReservations=" + reservedByOtherSells + " requested=" + qty);
+                return null;
+            }
+
+            if (existingOrderId != null) {
+                PendingOrder tracked = pendingOrderRepository
+                        .findByBrokerAndBrokerOrderId(brokerName, existingOrderId).orElse(null);
+                if (tracked == null || tracked.getSide() != TradeSide.SELL || !tracked.isOpen()
+                        || tracked.getFilledQty() != 0 || !symbol.equalsIgnoreCase(tracked.getSymbol())
+                        || tracked.getPositionType() != position.getPositionType()) {
+                    System.err.println("[BrokerOrderRouter] Existing target is not safely amendable; "
+                            + "no cancel/replace fallback in latency-sensitive BUY completion: " + existingOrderId);
+                    return null;
+                }
+                boolean amended = SellOrderAuthorizationContext.withAuthorization(
+                        () -> orderServiceV2.modifyRoutedSellOrder(existingOrderId, symbol, "MIS",
+                                "LIMIT", qty, price, 0));
+                if (!amended) return null;
+                tracked.setRequestQty(qty);
+                tracked.setAvgPrice(price);
+                pendingOrderRepository.save(tracked);
+                return existingOrderId;
+            }
+
+            String orderId = SellOrderAuthorizationContext.withAuthorization(
+                    () -> orderServiceV2.placeRoutedSell(position, symbol, qty, price, false, strategy));
+            if (orderId == null) return null;
+            PendingOrder target = createSellPending(position, orderId, symbol, strategy, qty, price, false);
+            pendingOrderRepository.save(target);
+            return orderId;
+        }
+    }
+
     private boolean hasSellCapacity(Position requestedPosition, String symbol, int requestedQty,
                                     String replacedOrderId) {
         if (requestedPosition == null || symbol == null || requestedQty <= 0
