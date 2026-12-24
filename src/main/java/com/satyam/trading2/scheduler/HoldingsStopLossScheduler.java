@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalTime;
@@ -60,7 +61,7 @@ public class HoldingsStopLossScheduler {
         }
     }
 
-    private void protectHolding(Position position) {
+    private void protectHolding(Position position) throws IOException {
         String symbol = position.getSymbol();
         double buyPrice = position.getAveragePrice();
         int quantity = position.getTotalQuantity();
