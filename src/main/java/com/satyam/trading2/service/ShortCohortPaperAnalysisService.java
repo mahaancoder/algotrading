@@ -56,34 +56,40 @@ public class ShortCohortPaperAnalysisService {
     /** Called from the market-data callback; no broker API calls are made. */
     public synchronized void observe(String symbol, double previousClose, double open, double ltp) {
         if (symbol == null || !valid(previousClose) || !valid(open) || !valid(ltp)) return;
+        String date = LocalDate.now(ZONE).toString();
+        String key = key(date, symbol);
+        PaperTrade existing = tradesByDayAndSymbol.get(key);
+        if (existing != null && "OPEN".equals(existing.getStatus())) {
+            // Mark-to-market continues even after price leaves the entry cohort.
+            existing.setLastPrice(ltp);
+            return;
+        }
+
         LocalTime now = LocalTime.now(ZONE);
         if (now.isBefore(LocalTime.of(9, 15)) || !now.isBefore(LocalTime.of(15, 25))) return;
-
         double openingGap = (open / previousClose - 1.0) * 100.0;
         double entryVsOpen = (ltp / open - 1.0) * 100.0;
         // Weakest long cohort: open gap [-0.5%, 0%), buy displacement [-0.5%, 0%).
         if (openingGap < -0.5 || openingGap >= 0.0 || entryVsOpen < -0.5 || entryVsOpen >= 0.0) return;
 
-        String date = LocalDate.now(ZONE).toString();
-        String key = key(date, symbol);
-        PaperTrade trade = tradesByDayAndSymbol.get(key);
-        if (trade == null) {
-            trade = new PaperTrade();
-            trade.setTradingDate(date);
-            trade.setSymbol(symbol);
-            trade.setCohortId("DEC_SHORT_PAPER_C1");
-            trade.setEntryPrice(ltp);
-            trade.setLastPrice(ltp);
-            trade.setEntryTimeEpochMs(System.currentTimeMillis());
-            trade.setQuantity(1);
-            trade.setStatus("OPEN");
-            tradesByDayAndSymbol.put(key, trade);
-            persist();
-            log.info("[ShortPaper] ENTRY symbol={} entry={} openGapPct={} entryVsOpenPct={} qty=1",
-                    symbol, ltp, openingGap, entryVsOpen);
-        } else if ("OPEN".equals(trade.getStatus())) {
-            trade.setLastPrice(ltp);
-        }
+        PaperTrade trade = new PaperTrade();
+        trade.setTradingDate(date);
+        trade.setSymbol(symbol);
+        trade.setCohortId("DEC_SHORT_PAPER_C1");
+        trade.setEntryPrice(ltp);
+        trade.setLastPrice(ltp);
+        trade.setEntryTimeEpochMs(System.currentTimeMillis());
+        trade.setQuantity(1);
+        trade.setStatus("OPEN");
+        tradesByDayAndSymbol.put(key, trade);
+        persist();
+        log.info("[ShortPaper] ENTRY symbol={} entry={} openGapPct={} entryVsOpenPct={} qty=1",
+                symbol, ltp, openingGap, entryVsOpen);
+    }
+
+    @Scheduled(fixedDelay = 30000L)
+    public synchronized void persistMarkToMarketSnapshots() {
+        if (!tradesByDayAndSymbol.isEmpty()) persist();
     }
 
     /** EOD close: one-share paper short is marked at the last observed LTP. */
