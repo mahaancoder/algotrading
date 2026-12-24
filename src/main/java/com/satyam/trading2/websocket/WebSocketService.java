@@ -279,6 +279,9 @@ public class WebSocketService {
                 // persistence for one symbol cannot delay fresh prices for the others.
                 // Stale/out-of-order ticks never reach this point.
                 updatePriceEverywhere(symbol, price);
+                // Kite QUOTE/FULL ticks include session OHLC; retain the first valid
+                // open observed today as the cohort baseline.
+                stockSelectionService.setOpenPrice(symbol, tick.getOpenPrice());
                 // Most subscribed instruments have no open positions. Avoid
                 // consuming worker-queue capacity for strategy-irrelevant ticks.
                 if (!positionManager.getPositionsForSymbol(symbol).isEmpty()) {
