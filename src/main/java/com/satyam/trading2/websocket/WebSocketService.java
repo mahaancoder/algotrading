@@ -33,6 +33,7 @@ public class WebSocketService {
     private final com.satyam.trading2.domain.service.PositionManager positionManager;
     private final com.satyam.trading2.service.MomentumTrailingExitService momentumTrailingExitService;
     private final StockSelectionService stockSelectionService;
+    private final com.satyam.trading2.service.ShortCohortPaperAnalysisService shortCohortPaperAnalysisService;
 
     private volatile KiteTicker activeTicker;
     private final Set<Long> fullModeTokens = ConcurrentHashMap.newKeySet();
@@ -283,6 +284,9 @@ public class WebSocketService {
                 // Kite QUOTE/FULL ticks include session OHLC; retain the first valid
                 // open observed today as the cohort baseline.
                 stockSelectionService.setOpenPrice(symbol, tick.getOpenPrice());
+                shortCohortPaperAnalysisService.observe(symbol,
+                        stockSelectionService.getPreviousClose(symbol),
+                        stockSelectionService.getOpenPrice(symbol), price);
                 // Most subscribed instruments have no open positions. Avoid
                 // consuming worker-queue capacity for strategy-irrelevant ticks.
                 if (!positionManager.getPositionsForSymbol(symbol).isEmpty()) {
