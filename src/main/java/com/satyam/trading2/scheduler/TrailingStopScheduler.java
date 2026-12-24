@@ -65,7 +65,7 @@ public class TrailingStopScheduler {
         } else if (!now.isBefore(LocalTime.of(10, 0))) { // >= 10:00
             threshold = 0.6;
         } else {
-            threshold = 0.7;
+            threshold = 0.8;
         }
 
 //        System.out.println("🔄 [TrailingStop] Running at " + now + " - threshold: " + threshold + "%");
