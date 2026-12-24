@@ -32,6 +32,7 @@ public class WebSocketService {
 
     private final com.satyam.trading2.domain.service.PositionManager positionManager;
     private final com.satyam.trading2.service.MomentumTrailingExitService momentumTrailingExitService;
+    private final StockSelectionService stockSelectionService;
 
     private volatile KiteTicker activeTicker;
     private final Set<Long> fullModeTokens = ConcurrentHashMap.newKeySet();
