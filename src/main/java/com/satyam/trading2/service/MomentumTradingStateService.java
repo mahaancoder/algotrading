@@ -138,6 +138,19 @@ public class MomentumTradingStateService {
         }
     }
 
+    /** Immutable snapshot of today's cohort-to-symbol assignment ledger. */
+    public java.util.Map<String, Set<String>> getCohortSelectedSymbols() {
+        synchronized (lock) {
+            java.util.Map<String, Set<String>> copy = new java.util.LinkedHashMap<>();
+            for (java.util.Map.Entry<String, Set<String>> entry : state.cohortSelectedSymbols.entrySet()) {
+                copy.put(entry.getKey(), Collections.unmodifiableSet(
+                        new LinkedHashSet<>(entry.getValue() == null
+                                ? Collections.emptySet() : entry.getValue())));
+            }
+            return Collections.unmodifiableMap(copy);
+        }
+    }
+
     public int getCohortSelectedCount(String cohortId) {
         synchronized (lock) {
             Set<String> selected = state.cohortSelectedSymbols.get(cohortId);
