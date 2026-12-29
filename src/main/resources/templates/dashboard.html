@@ -265,6 +265,28 @@
     </div>
 </div>
 
+<div class="card" id="cohortDashboardPanel">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div>
+            <h3 style="margin-bottom:4px;">December Cohort Allocation</h3>
+            <div class="small">Daily cohort caps apply independently; the global MIS capacity above remains a separate overall limit.</div>
+        </div>
+        <span id="cohortEngineStatus" class="small">Cohort engine —</span>
+    </div>
+    <div class="grid-4" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px;">
+        <div class="kpi"><div class="label">C1 Allocated / Cap</div><div class="value" id="cohortC1Count">0 / 10</div><div class="small" id="cohortC1Remaining">10 remaining</div></div>
+        <div class="kpi"><div class="label">C2 Allocated / Cap</div><div class="value" id="cohortC2Count">0 / 10</div><div class="small" id="cohortC2Remaining">10 remaining</div></div>
+        <div class="kpi"><div class="label">C3 Allocated / Cap</div><div class="value" id="cohortC3Count">0 / 10</div><div class="small" id="cohortC3Remaining">10 remaining</div></div>
+    </div>
+    <div class="scrollable-table" style="margin-top:14px;">
+        <table>
+            <thead><tr><th>Cohort</th><th>Entry rule</th><th>Assigned symbols (today)</th><th>Closed trades</th><th>Wins</th><th>Losses</th><th>Win rate</th><th>Realized P&amp;L</th></tr></thead>
+            <tbody id="cohortAllocationBody"><tr><td colspan="8" class="small">Waiting for cohort snapshot…</td></tr></tbody>
+        </table>
+    </div>
+    <div class="small" id="cohortAttributionNote" style="margin-top:8px;">Trade attribution is carried in the strategy identifier (DEC_LONG_C1/C2/C3) and retained in trade history.</div>
+</div>
+
 <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
         <div>
@@ -939,6 +961,7 @@
                 });
             }
             renderClosedTrades();
+            if(window.lastMomentumState) renderCohortDashboard(window.lastMomentumState);
             // Recalculate total realized P&L from closed trades
             let totalRealized = closedTrades.reduce((sum, t) => sum + (t.pnl||0), 0);
             document.getElementById('totalPnl').innerText = totalRealized.toFixed(2);
@@ -1234,8 +1257,54 @@
             return '<tr><td>'+row.symbol+'</td><td class="'+cls+'">'+change.toFixed(2)+'%</td><td>₹'+Number(row.ltp||0).toFixed(2)+'</td><td>'+momentumStatus(row)+'</td></tr>';
         }).join('')||'<tr><td colspan="4" class="small">No eligible symbols</td></tr>';
     }
+    const COHORT_IDS=['DEC_LONG_C1','DEC_LONG_C2','DEC_LONG_C3'];
+    const COHORT_RULES={
+        DEC_LONG_C1:'Open gap 0 to +0.5%; LTP 1–2% below open',
+        DEC_LONG_C2:'Open gap -0.5 to 0%; LTP 0.5–1% below open',
+        DEC_LONG_C3:'Open gap 0 to +0.5%; LTP above +2% from open'
+    };
+    function cohortPerformance(cohortId){
+        const matching=(closedTrades||[]).filter(t=>String(t.strategy||'').includes(cohortId));
+        const wins=matching.filter(t=>Number(t.pnl||0)>0).length;
+        const losses=matching.filter(t=>Number(t.pnl||0)<0).length;
+        const pnl=matching.reduce((sum,t)=>sum+Number(t.pnl||0),0);
+        return {closed:matching.length,wins:wins,losses:losses,winRate:matching.length?(wins*100/matching.length):0,pnl:pnl};
+    }
+    function renderCohortDashboard(state){
+        if(!state)return;
+        const enabled=!!state.cohortEntriesEnabled;
+        const cap=Math.max(0,Number(state.maxEntriesPerCohortPerDay||10));
+        const counts=state.cohortDailyCounts||{};
+        const assigned=state.cohortSelectedSymbols||{};
+        const status=document.getElementById('cohortEngineStatus');
+        if(status)status.textContent='Cohort engine '+(enabled?'ON':'OFF')+' • '+(state.tradingDate||'');
+        const body=document.getElementById('cohortAllocationBody');
+        const keys=['C1','C2','C3'];
+        keys.forEach((short,i)=>{
+            const id='DEC_LONG_'+short;
+            const count=Math.max(0,Number(counts[id]||0));
+            const remaining=Math.max(0,cap-count);
+            const countEl=document.getElementById('cohort'+short+'Count');
+            const remEl=document.getElementById('cohort'+short+'Remaining');
+            if(countEl)countEl.textContent=count+' / '+cap;
+            if(remEl)remEl.textContent=remaining+' remaining';
+        });
+        if(body){
+            body.innerHTML=COHORT_IDS.map((id,i)=>{
+                const symbols=Array.isArray(assigned[id])?assigned[id]:[];
+                const perf=cohortPerformance(id);
+                const symbolText=symbols.length?symbols.join(', '):'—';
+                return '<tr><td><strong>'+id.replace('DEC_LONG_','')+'</strong></td>'
+                    +'<td>'+COHORT_RULES[id]+'</td><td style="min-width:220px;white-space:normal;">'+symbolText+'</td>'
+                    +'<td>'+perf.closed+'</td><td class="green">'+perf.wins+'</td><td class="red">'+perf.losses+'</td>'
+                    +'<td>'+perf.winRate.toFixed(1)+'%</td><td class="'+(perf.pnl>=0?'green':'red')+'">₹'+perf.pnl.toFixed(2)+'</td></tr>';
+            }).join('');
+        }
+        const note=document.getElementById('cohortAttributionNote');
+        if(note)note.textContent='Symbol assignments are today’s persisted cohort selections. Performance groups closed-trade records by DEC_LONG_C1/C2/C3 strategy attribution across the loaded trade history; global MIS capacity is independent.';
+    }
     function renderMomentumState(state){
-        if(!state)return;renderMomentumRows('momentumGainersBody',state.gainers);renderMomentumRows('momentumLosersBody',state.losers);
+        if(!state)return;window.lastMomentumState=state;renderCohortDashboard(state);renderMomentumRows('momentumGainersBody',state.gainers);renderMomentumRows('momentumLosersBody',state.losers);
         const feed=document.getElementById('momentumFeedStatus');
         if(feed){
             const refreshed=state.lastSelectionRefreshEpochMs?new Date(state.lastSelectionRefreshEpochMs).toLocaleTimeString():'not refreshed yet';

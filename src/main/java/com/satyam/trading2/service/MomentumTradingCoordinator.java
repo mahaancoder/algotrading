@@ -532,6 +532,7 @@ public class MomentumTradingCoordinator {
                 "DEC_LONG_C1", state.getCohortSelectedCount("DEC_LONG_C1"),
                 "DEC_LONG_C2", state.getCohortSelectedCount("DEC_LONG_C2"),
                 "DEC_LONG_C3", state.getCohortSelectedCount("DEC_LONG_C3")));
+        snapshot.put("cohortSelectedSymbols", state.getCohortSelectedSymbols());
         snapshot.put("lastSelectionRefreshEpochMs", selection.getLastSelectionRefreshEpochMs());
         snapshot.put("blacklist", state.getBlacklist());
         snapshot.put("whitelist", state.getWhitelist());
