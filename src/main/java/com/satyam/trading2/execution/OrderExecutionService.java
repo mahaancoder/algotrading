@@ -74,8 +74,8 @@ public class OrderExecutionService {
     }
 
     private Object getSymbolStrategyLock(String symbol, String strategy) {
-        return SellLifecycleLockRegistry.lockFor(symbol, strategy, "KITE",
-                Position.PositionType.INTRADAY);
+        return SellLifecycleLockRegistry.lockFor(symbol, strategy,
+                kiteBrokerProvider.getDefaultRoute().name(), Position.PositionType.INTRADAY);
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -132,10 +132,12 @@ public class OrderExecutionService {
         // suffix), so per-strategy budgets are preserved.
         boolean misOnly = productToggleService.isMisOnlyMode();
         String positionStrategy = misOnly ? strategy + MIS_ONLY_SUFFIX : strategy;
+        ExecutionRoute route = kiteBrokerProvider.getDefaultRoute();
+        String brokerName = route.name();
 
         long preflightStartEpochMs = System.currentTimeMillis();
-        log.info("[BUY-EXEC-OBS] PREFLIGHT_STARTED executionId={} symbol={} strategy={} broker=KITE qty={} entryPrice={} thread={}",
-                executionId, symbol, positionStrategy, qty, entry, Thread.currentThread().getName());
+        log.info("[BUY-EXEC-OBS] PREFLIGHT_STARTED executionId={} symbol={} strategy={} broker={} qty={} entryPrice={} thread={}",
+                executionId, symbol, positionStrategy, brokerName, qty, entry, Thread.currentThread().getName());
 
         DipState state = dipAccumulatorService.get(symbol, positionStrategy);
 
@@ -163,9 +165,10 @@ public class OrderExecutionService {
         // ===== GATE 4: ACCUMULATION CHECK =====
         // Accumulate only into a Kite-owned position. Any explicit legacy
         // non-Kite position blocks a new BUY rather than splitting inventory.
-        Position existingPosition = findExistingKitePosition(symbol, positionStrategy);
-        if (hasExistingNonKitePosition(symbol, positionStrategy)) {
-            recordBuyRejection(signal, executionId, symbol, "Existing position belongs to a non-Kite broker; refusing to split or reroute inventory", actualCapital);
+        Position existingPosition = findExistingPosition(symbol, positionStrategy, brokerName);
+        if (hasExistingPositionOnAnotherBroker(symbol, positionStrategy, brokerName)) {
+            recordBuyRejection(signal, executionId, symbol,
+                    "Existing position belongs to another broker; refusing to split inventory", actualCapital);
             return null;
         }
         if (!isAccumulationAllowed(existingPosition, entry)) {
@@ -195,16 +198,15 @@ public class OrderExecutionService {
             return null;
         }
 
-        // ===== STEP 2: KITE-ONLY EXECUTION =====
+        // ===== STEP 2: BROKER EXECUTION =====
         // Multi-broker group routing is intentionally removed. Existing non-Kite
         // positions are rejected above rather than silently split across brokers.
-        ExecutionRoute route = ExecutionRoute.KITE;
-        Broker broker = kiteBrokerProvider.getBroker();
+        Broker broker = kiteBrokerProvider.getBroker(route);
         if (broker == null) {
-            recordBuyRejection(signal, executionId, symbol, "Kite broker adapter is unavailable", actualCapital);
+            recordBuyRejection(signal, executionId, symbol,
+                    brokerName + " broker adapter is unavailable or not authenticated", actualCapital);
             return null;
         }
-        String brokerName = "KITE";
 
         // A previous BUY may still fill after this signal is evaluated. Block a
         // second BUY for the same broker/symbol until the first order is terminal.
@@ -218,7 +220,6 @@ public class OrderExecutionService {
             return null;
         }
 
-        // BUY execution is fixed to Kite; no group or fallback route selection remains.
 
         // ===== STEP 2.5: RISK CHECK (broker-aware — checks per-broker + global capital) =====
         RiskManager.RiskCheckResult riskCheck = riskManager.checkSignalSafety(symbol, strategy, actualCapital, entry, state, isHolding, brokerName);
@@ -259,7 +260,7 @@ public class OrderExecutionService {
                 riskManager.releaseCapital(strategy, actualCapital, brokerName);
                 riskManager.releaseCapitalForSymbol(symbol, actualCapital);
                 signalAnalyticsService.recordSignal(signal, false,
-                        "Daily MIS BUY capacity exhausted or Kite order-book reconciliation unavailable", actualCapital);
+                        "Daily MIS BUY capacity exhausted or broker order-book reconciliation unavailable", actualCapital);
                 return null;
             }
         }
@@ -267,9 +268,9 @@ public class OrderExecutionService {
         com.satyam.trading2.service.DailyTradeCapacityController.Reservation finalCapacityReservation = capacityReservation;
         boolean brokerSubmissionAttempted = false;
         long preflightEndEpochMs = System.currentTimeMillis();
-        log.info("[BUY-EXEC-OBS] PREFLIGHT_PASSED executionId={} symbol={} preflightDurationMs={} capital={} product={} broker=KITE",
+        log.info("[BUY-EXEC-OBS] PREFLIGHT_PASSED executionId={} symbol={} preflightDurationMs={} capital={} product={} broker={}",
                 executionId, symbol, preflightEndEpochMs - preflightStartEpochMs, actualCapital,
-                isHolding ? "CNC" : "MIS");
+                isHolding ? "CNC" : "MIS", brokerName);
 
         try {
             // ===== STEP 4: BUILD ORDER REQUEST =====
@@ -316,7 +317,7 @@ public class OrderExecutionService {
             }
 
             String brokerOrderId = response.getBrokerOrderId();
-            if (finalCapacityReservation != null) dailyTradeCapacityController.bindAcceptedOrder(finalCapacityReservation.getToken(), brokerOrderId);
+            if (finalCapacityReservation != null) dailyTradeCapacityController.bindAcceptedOrder(finalCapacityReservation.getToken(), brokerName, brokerOrderId);
 
             // ===== STEP 6: CREATE PENDING ORDER (broker-aware) =====
             // positionStrategy carries the #MIS suffix in MIS-only mode so the fill
@@ -382,28 +383,25 @@ public class OrderExecutionService {
      * Return only a Kite-owned open position. Legacy rows without broker
      * metadata are treated as Kite because that was the pre-router default.
      */
-    private Position findExistingKitePosition(String symbol, String strategy) {
+    private Position findExistingPosition(String symbol, String strategy, String brokerName) {
         Map<String, Position> strategyPositions = positionManager.getPositionsForSymbol(symbol);
         if (strategyPositions == null) return null;
-        for (Position position : strategyPositions.values()) {
-            if (position == null || !position.isOpen() || position.isExitProcessed()
-                    || !strategy.equals(position.getStrategy())) continue;
-            String broker = position.getBroker();
-            if (broker == null || broker.trim().isEmpty() || "KITE".equalsIgnoreCase(broker)) {
-                return position;
-            }
-        }
-        return null;
+        return strategyPositions.values().stream().filter(java.util.Objects::nonNull)
+                .filter(position -> position.isOpen() && !position.isExitProcessed()
+                        && strategy.equals(position.getStrategy()))
+                .filter(position -> brokerName.equalsIgnoreCase(position.getBroker() == null
+                        || position.getBroker().trim().isEmpty() ? "KITE" : position.getBroker()))
+                .findFirst().orElse(null);
     }
 
-    private boolean hasExistingNonKitePosition(String symbol, String strategy) {
+    private boolean hasExistingPositionOnAnotherBroker(String symbol, String strategy, String brokerName) {
         Map<String, Position> strategyPositions = positionManager.getPositionsForSymbol(symbol);
         if (strategyPositions == null) return false;
         return strategyPositions.values().stream().filter(java.util.Objects::nonNull)
                 .anyMatch(position -> position.isOpen() && !position.isExitProcessed()
                         && strategy.equals(position.getStrategy())
-                        && position.getBroker() != null
-                        && !"KITE".equalsIgnoreCase(position.getBroker()));
+                        && !brokerName.equalsIgnoreCase(position.getBroker() == null
+                                || position.getBroker().trim().isEmpty() ? "KITE" : position.getBroker()));
     }
 
     // ─────────────────────────────────────────────────────────────────────

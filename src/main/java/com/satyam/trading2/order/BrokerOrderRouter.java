@@ -22,10 +22,10 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * Kite-only order placement/cancellation guard used by trailing and target
- * schedulers. Every SELL is authorized against fresh Kite inventory and the
- * broker order book. Non-Kite SELL execution intentionally fails closed in this
- * phase; other broker integrations are out of scope.
+ * Broker-aware order placement/cancellation guard used by trailing and target
+ * schedulers. Every SELL is authorized against fresh inventory from the broker
+ * owning the position plus all locally reserved SELL remainders. There is no
+ * cross-broker fallback.
  */
 @Component
 @RequiredArgsConstructor
@@ -362,9 +362,8 @@ public class BrokerOrderRouter {
 
     /** True only when the owning broker adapter explicitly supports SELL SL-LIMIT. */
     public boolean supportsSellStopLossLimit(Position position) {
-        // This trailing protection is intentionally enabled for Kite only.
-        if (position == null || !isKite(position)) return false;
-        Broker broker = kiteBrokerProvider.getBroker(ExecutionRoute.KITE);
+        if (position == null) return false;
+        Broker broker = kiteBrokerProvider.getBroker(routeOf(position));
         return broker != null && broker.supportsSellStopLossLimit();
     }
 

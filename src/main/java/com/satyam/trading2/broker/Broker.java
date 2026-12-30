@@ -50,6 +50,11 @@ public interface Broker {
         return null;
     }
 
+    /** Authoritative order-book snapshot; null means unavailable/invalid response. */
+    default java.util.List<com.satyam.trading2.broker.model.BrokerOrderSnapshot> getOrderBookSnapshot() {
+        return null;
+    }
+
     BrokerFunds getFunds();
     void startOrderUpdates();
     void stopOrderUpdates();
