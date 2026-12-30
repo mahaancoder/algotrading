@@ -13,6 +13,7 @@ import com.satyam.trading2.service.OrderServiceV2;
 import lombok.RequiredArgsConstructor;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 
 import java.util.List;
 
@@ -31,9 +32,11 @@ public class HoldingsTargetSetScheduler {
 
 
     /**
-     * Legacy 9:05 holdings target pass (intentionally unscheduled).
+     * Daily holdings target placement at 09:05 India time.
+     * Holdings target orders are the active exit policy; the separate holdings
+     * SL-LIMIT scheduler is disabled by default to avoid competing SELL orders.
      */
-    // Disabled: holdings are protected by HoldingsStopLossScheduler after a +0.5% recovery.
+    @Scheduled(cron = "0 5 9 * * MON-FRI", zone = "Asia/Kolkata")
     public void morningHoldingCheck_905() throws Exception {
         System.out.println("🕐 [9:05 AM] Running Holdings Target Set with 1.0% target");
         morningHoldingCheckWithTarget(1.003); // 0.3% target
