@@ -32,8 +32,7 @@ public class HoldingsTargetSetScheduler {
 
     /**
      * Daily holdings target placement at 09:05 India time.
-     * Holdings target orders are the active exit policy; the separate holdings
-     * SL-LIMIT scheduler is disabled by default to avoid competing SELL orders.
+     * The validated Kite holdings snapshot is the source of truth for this pass.
      */
     @Scheduled(cron = "0 5 9 * * MON-FRI", zone = "Asia/Kolkata")
     public void morningHoldingCheck_905() throws Exception {
