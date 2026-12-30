@@ -31,9 +31,10 @@ public class HoldingsTargetSetScheduler {
 
 
     /**
-     * Legacy 9:05 holdings target pass (intentionally unscheduled).
+     * Daily holdings target placement at 09:05 India time.
+     * The validated Kite holdings snapshot is the source of truth for this pass.
      */
-    // Disabled: holdings are protected by HoldingsStopLossScheduler after a +0.5% recovery.
+    @Scheduled(cron = "0 5 9 * * MON-FRI", zone = "Asia/Kolkata")
     public void morningHoldingCheck_905() throws Exception {
         System.out.println("🕐 [9:05 AM] Running Holdings Target Set with 1.0% target");
         morningHoldingCheckWithTarget(1.003); // 0.3% target

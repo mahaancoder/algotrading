@@ -33,6 +33,8 @@ import java.util.List;
  */
 @Slf4j
 @Service
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "holdings.sl-limit.enabled", havingValue = "true", matchIfMissing = false)
 @RequiredArgsConstructor
 public class HoldingsStopLossScheduler {
     private static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
